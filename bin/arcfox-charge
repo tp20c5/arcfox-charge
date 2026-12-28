@@ -1,0 +1,158 @@
+#!/system/bin/sh
+# arcfox-charge 命令行入口。
+BIN_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
+MODDIR=${BIN_DIR%/bin}
+. "$MODDIR/bin/lib.sh"
+
+cmd=${1:-status}
+[ "$#" -gt 0 ] && shift
+
+case "$cmd" in
+  status)
+    status
+    ;;
+  state)
+    print_state
+    ;;
+  set)
+    if [ "$#" -lt 1 ]; then
+      echo "错误: set 需要参数：off 或 暂停电量 [恢复电量]"
+      exit 2
+    fi
+    ensure_data || { echo "错误: 无法创建数据目录 $DATA_DIR"; exit 1; }
+    load_config
+    first=$1
+    case "$first" in
+      off|OFF|-1)
+        PAUSE_CAPACITY=off
+        RESUME_CAPACITY=off
+        ;;
+      *)
+        p=$(normalize_pause "$first") || {
+          echo "错误: 暂停电量必须是 off 或 ${MIN_PAUSE}-${MAX_PAUSE}（收到: $first）"
+          exit 2
+        }
+        if [ "$#" -ge 2 ]; then
+          r=$(normalize_resume "$2") || {
+            echo "错误: 恢复电量必须是 ${MIN_RESUME}-${MAX_RESUME}（收到: $2）"
+            exit 2
+          }
+          [ "$r" != off ] || {
+            echo "错误: 启用暂停电量时必须给出数值恢复电量"
+            exit 2
+          }
+          [ "$r" -lt "$p" ] || {
+            echo "错误: 恢复电量（$r）必须小于暂停电量（$p）"
+            exit 2
+          }
+        else
+          r=$(default_resume_for_pause "$p")
+        fi
+        PAUSE_CAPACITY=$p
+        RESUME_CAPACITY=$r
+        ;;
+    esac
+    save_config || { echo "错误: 无法保存配置"; exit 1; }
+    apply_all
+    if [ "$PAUSE_CAPACITY" = off ]; then
+      echo "已关闭充电上限控制。"
+    else
+      echo "已设置充电上限: 暂停 ${PAUSE_CAPACITY}% / 恢复 ${RESUME_CAPACITY}%（BYPASS=$BYPASS）"
+      cap=$(capacity 2>/dev/null)
+      if [ -n "$cap" ] && [ "$cap" -gt "$PAUSE_CAPACITY" ]; then
+        echo "提示: 当前电量 ${cap}% 高于暂停电量 ${PAUSE_CAPACITY}%；将立即停充并保持当前电量（不会主动放电到上限）。"
+        echo "      如需重新充电，请拔电使用到恢复电量 ${RESUME_CAPACITY}% 以下再插电。"
+      fi
+      if [ "$BYPASS" = 1 ]; then
+        echo "注意: 当前 BYPASS=1，旁路期间始终停充，上限设置暂不生效。"
+      fi
+    fi
+    echo
+    status
+    ;;
+  off)
+    ensure_data || { echo "错误: 无法创建数据目录 $DATA_DIR"; exit 1; }
+    load_config
+    PAUSE_CAPACITY=off
+    RESUME_CAPACITY=off
+    save_config || { echo "错误: 无法保存配置"; exit 1; }
+    apply_all
+    echo "已关闭充电上限控制（BYPASS=$BYPASS 保持不变）。"
+    echo
+    status
+    ;;
+  bypass)
+    case "${1:-}" in
+      on|1) new_bypass=1 ;;
+      off|0) new_bypass=0 ;;
+      *) echo "用法: arcfox-charge bypass on|off"; exit 2 ;;
+    esac
+    ensure_data || { echo "错误: 无法创建数据目录 $DATA_DIR"; exit 1; }
+    load_config
+    BYPASS=$new_bypass
+    save_config || { echo "错误: 无法保存配置"; exit 1; }
+    apply_all
+    if [ "$BYPASS" = 1 ]; then
+      echo "已开启旁路: 插电时只使用外部供电、不充电池；拔电后仍由电池供电。"
+    else
+      echo "已关闭旁路: 按 PAUSE_CAPACITY=$PAUSE_CAPACITY / RESUME_CAPACITY=$RESUME_CAPACITY 的规则控制充电。"
+    fi
+    echo
+    status
+    ;;
+  bypass-min)
+    if [ "$#" -lt 1 ]; then
+      echo "错误: bypass-min 需要参数：${MIN_BYPASS_MIN}-${MAX_BYPASS_MIN}"
+      exit 2
+    fi
+    ensure_data || { echo "错误: 无法创建数据目录 $DATA_DIR"; exit 1; }
+    load_config
+    new_min=$(normalize_bypass_min "$1") || {
+      echo "错误: 低电保护阈值必须是 ${MIN_BYPASS_MIN}-${MAX_BYPASS_MIN} 的整数（收到: $1）"
+      exit 2
+    }
+    BYPASS_MIN=$new_min
+    save_config || { echo "错误: 无法保存配置"; exit 1; }
+    apply_all
+    echo "已设置旁路低电保护阈值: ${BYPASS_MIN}%（电量 <= ${BYPASS_MIN}% 时允许充电，达到 $((BYPASS_MIN + BYPASS_MIN_HYST))% 后恢复旁路）"
+    echo
+    status
+    ;;
+  apply)
+    load_config
+    apply_force
+    status
+    ;;
+  daemon)
+    case "${1:-status}" in
+      status) daemon_status ;;
+      start) daemon_start ;;
+      stop) daemon_stop ;;
+      restart)
+        daemon_stop
+        daemon_start
+        ;;
+      *) echo "用法: arcfox-charge daemon status|start|stop|restart"; exit 2 ;;
+    esac
+    ;;
+  log)
+    n=${1:-30}
+    case "$n" in
+      ''|*[!0-9]*) echo "错误: 行数必须是数字"; exit 2 ;;
+    esac
+    if [ -f "$LOG" ]; then
+      tail -n "$n" "$LOG"
+    else
+      echo "暂无日志: $LOG"
+    fi
+    ;;
+  help|-h|--help)
+    print_usage
+    ;;
+  *)
+    echo "未知命令: $cmd"
+    echo
+    print_usage
+    exit 2
+    ;;
+esac

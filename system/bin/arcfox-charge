@@ -1,0 +1,4 @@
+#!/system/bin/sh
+# 通过模块的 /system/bin 覆盖层提供 arcfox-charge 命令。
+# 需要 root：su -c arcfox-charge status
+exec sh /data/adb/modules/arcfox-charge/bin/arcfox-charge "$@"

@@ -1,0 +1,101 @@
+#!/system/bin/sh
+# arcfox-charge 后台守护进程：
+# 只读电池 capacity，控制 Moto 的 force_charging_disable 开关，实现：
+#   - 充电上限（借鉴 ACC 的 pause/resume）：cap >= PAUSE 停充，停充后保持到 cap <= RESUME 才恢复；
+#   - 旁路：BYPASS=1 时始终停充（外部供电且不充电池）。
+BIN_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
+MODDIR=${BIN_DIR%/bin}
+. "$MODDIR/bin/lib.sh"
+
+ONCE=0
+[ "${1:-}" = "--once" ] && ONCE=1
+
+ensure_data || exit 1
+
+if [ "$ONCE" = 0 ]; then
+  echo $$ > "$PIDFILE" 2>/dev/null
+  trap 'log "守护进程停止"; rm -f "$PIDFILE" 2>/dev/null; exit 0' TERM INT
+fi
+
+# 等待充电控制节点就绪（开机时可能比 service.sh 晚）
+waited=0
+while [ "$waited" -lt 60 ]; do
+  [ -e "$FCD" ] && [ -r "$BATT/capacity" ] && break
+  sleep 1
+  waited=$((waited + 1))
+done
+if [ ! -e "$FCD" ]; then
+  log "警告: 未发现 force_charging_disable 节点，将边运行边重试"
+fi
+
+if [ "$ONCE" = 1 ]; then
+  load_config
+  apply_force
+  exit $?
+fi
+
+log "守护进程启动 (pid $$)"
+last_cfg=""
+last_warn=""
+last_cap=""
+last_missing="no"
+
+while :; do
+  load_config
+  cfg="$PAUSE_CAPACITY/$RESUME_CAPACITY/$BYPASS/$BYPASS_MIN"
+  if [ "$cfg" != "$last_cfg" ]; then
+    log "配置: PAUSE_CAPACITY=$PAUSE_CAPACITY RESUME_CAPACITY=$RESUME_CAPACITY BYPASS=$BYPASS BYPASS_MIN=$BYPASS_MIN"
+    last_cfg=$cfg
+  fi
+
+  fce=$(cat "$FCE" 2>/dev/null)
+  if [ "$fce" = 1 ]; then
+    if [ "$last_warn" != "fce" ]; then
+      log "警告: force_charging_enable=1，模块的停充投票会被系统覆盖"
+      last_warn="fce"
+    fi
+  else
+    last_warn=""
+  fi
+
+  before_state=$(cat "$FORCE_STATE" 2>/dev/null)
+  apply_force
+  rc=$?
+  if [ "$rc" = 2 ]; then
+    if [ "$last_missing" != "yes" ]; then
+      log "尚未发现 force_charging_disable 节点，继续等待"
+      last_missing="yes"
+    fi
+  else
+    last_missing="no"
+  fi
+
+  # 若本模块记录为“已停充”，但电量仍明显上升，说明停充投票可能被外部清除，重新写入。
+  want=$(desired_force 2>/dev/null)
+  cap=$(capacity 2>/dev/null)
+  if [ "$want" = 1 ] && [ "$before_state" = 1 ] && [ -n "$cap" ] && [ -n "$last_cap" ]; then
+    if [ "$cap" -gt "$last_cap" ] 2>/dev/null; then
+      log "检测到电量由 ${last_cap}% 升到 ${cap}%，重新写入停充投票"
+      if echo 1 > "$FCD" 2>/dev/null; then
+        echo 1 > "$FORCE_STATE" 2>/dev/null
+      fi
+    fi
+  fi
+  last_cap=$cap
+
+  # 停充中若输入在线但输入电流接近 0、电池在放电，输入路径可能没接上。
+  # 用 force_charger_suspend 1→0 模拟一次重插；冷却时间内不重复触发。
+  if [ "$want" = 1 ]; then
+    now=$(date +%s 2>/dev/null || echo 0)
+    last_renego=$(cat "$DATA_DIR/renego_last" 2>/dev/null)
+    case "$last_renego" in ''|*[!0-9]*) last_renego=0 ;; esac
+    if [ $((now - last_renego)) -ge "$RENEGO_COOLDOWN" ] && input_renegotiation_needed; then
+      if renegotiate_input; then
+        echo "$now" > "$DATA_DIR/renego_last" 2>/dev/null
+        log "检测到停充输入异常，已触发输入重协商"
+      fi
+    fi
+  fi
+
+  sleep 5
+done

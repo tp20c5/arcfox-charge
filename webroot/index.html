@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ArcFox 充电控制</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f2f4f7;
+      --card: #ffffff;
+      --fg: #161a1d;
+      --muted: #5c6670;
+      --line: #dce1e6;
+      --input-bg: #ffffff;
+      --accent: #0b63ce;
+      --accent-fg: #ffffff;
+      --ok: #1b7f3b;
+      --err: #b42318;
+      --warn-bg: #fff6d6;
+      --warn-fg: #6b4b00;
+      --code-bg: #f6f8fa;
+      --shadow: 0 1px 2px rgba(16, 24, 40, .06);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1214;
+        --card: #171c20;
+        --fg: #eef2f5;
+        --muted: #9aa6b2;
+        --line: #2a333a;
+        --input-bg: #101518;
+        --accent: #4c9aff;
+        --accent-fg: #06111f;
+        --ok: #6bd88f;
+        --err: #ff8a80;
+        --warn-bg: #3a2f0c;
+        --warn-fg: #ffe08a;
+        --code-bg: #101518;
+        --shadow: 0 1px 2px rgba(0, 0, 0, .35);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, "Noto Sans SC", "Segoe UI", sans-serif;
+      -webkit-text-size-adjust: 100%;
+    }
+    main { max-width: 760px; margin: 0 auto; padding: 18px 14px 40px; }
+    header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    h1 { font-size: 1.35rem; margin: 0; letter-spacing: .01em; }
+    h2 { font-size: 1.02rem; margin: 0 0 8px; }
+    .small { font-size: .78rem; color: var(--muted); margin-top: 4px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 16px;
+      margin: 12px 0;
+      box-shadow: var(--shadow);
+    }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 430px) { .grid { grid-template-columns: 1fr; } }
+    .stat { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--code-bg); }
+    .stat .label { font-size: .76rem; color: var(--muted); }
+    .stat .value { font-size: 1.02rem; font-weight: 650; margin-top: 3px; word-break: break-word; }
+    .tag {
+      display: inline-block; border: 1px solid var(--line); border-radius: 999px;
+      padding: 1px 6px; font-size: .63rem; color: var(--muted); font-weight: 600;
+      vertical-align: 1px; white-space: nowrap;
+    }
+    .power-row { padding: 10px 0; }
+    .power-row + .power-row { border-top: 1px solid var(--line); }
+    .power-label { font-size: .78rem; color: var(--muted); margin-bottom: 5px; }
+    .power-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+    .power-i { font-size: 1.08rem; font-weight: 700; }
+    .power-p, .power-v { font-size: .86rem; color: var(--muted); font-weight: 600; }
+    .power-list { display: flex; flex-direction: column; gap: 6px; }
+    .input-item { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+    .dir {
+      font-size: .67rem; font-weight: 700; border-radius: 999px; padding: 2px 7px;
+      border: 1px solid var(--line); white-space: nowrap;
+    }
+    .dir-charge { color: var(--ok); border-color: var(--ok); }
+    .dir-discharge { color: var(--err); border-color: var(--err); }
+    .dir-idle { color: var(--muted); }
+    .refresh { font-size: .78rem; color: var(--fg); font-weight: 600; margin: 0 0 8px; line-height: 1.45; }
+    .refresh strong { color: var(--fg); font-weight: 700; }
+    .refresh span { color: var(--muted); font-weight: 500; }
+    .field { display: flex; flex-direction: column; gap: 6px; font-size: .86rem; color: var(--muted); }
+    .field input {
+      width: 100%; padding: 12px; border-radius: 11px; border: 1px solid var(--line);
+      background: var(--input-bg); color: var(--fg); font-size: 1.08rem; font-weight: 600;
+    }
+    .field input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .presets button { padding: 8px 13px; }
+    .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button {
+      border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px;
+      background: var(--card); color: var(--fg); font-size: .92rem; font-weight: 600;
+      cursor: pointer; -webkit-tap-highlight-color: transparent;
+      transition: transform .05s ease, filter .12s ease, opacity .12s ease;
+    }
+    button:active { transform: translateY(1px); filter: brightness(.94); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+    button.ghost { background: transparent; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    .switch { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: .98rem; }
+    .switch input { width: 20px; height: 20px; accent-color: var(--accent); }
+    .hint { color: var(--muted); font-size: .84rem; line-height: 1.55; margin: 8px 0 0; }
+    .warning {
+      background: var(--warn-bg); color: var(--warn-fg); border-radius: 10px;
+      padding: 10px 12px; margin-top: 10px; font-size: .84rem; line-height: 1.5;
+    }
+    pre {
+      background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px;
+      padding: 10px 12px; margin: 0; font-size: .76rem; line-height: 1.45;
+      white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto;
+    }
+    .message { min-height: 1.3em; margin: 10px 0 0; font-size: .87rem; }
+    .message:empty { display: none; }
+    .ok { color: var(--ok); }
+    .err { color: var(--err); }
+    footer { margin-top: 16px; color: var(--muted); font-size: .77rem; line-height: 1.6; text-align: center; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>ArcFox 充电控制</h1>
+      <div class="small">Razr 50 Ultra · Moto force_charging_disable</div>
+    </div>
+    <button id="refresh" class="ghost" type="button">刷新</button>
+  </header>
+  <p id="message" class="message"></p>
+
+  <section class="card">
+    <div class="grid">
+      <div class="stat"><div class="label">电池电量</div><div class="value" id="battery">--</div></div>
+      <div class="stat"><div class="label">充电状态</div><div class="value" id="chargeState">--</div></div>
+      <div class="stat"><div class="label">供电</div><div class="value" id="power">--</div></div>
+      <div class="stat"><div class="label">电池温度</div><div class="value" id="temp">--</div></div>
+      <div class="stat"><div class="label">模块决策</div><div class="value" id="decision">--</div></div>
+      <div class="stat"><div class="label">停充记录</div><div class="value" id="forceState">--</div></div>
+    </div>
+    <div id="warnings"></div>
+  </section>
+
+  <section class="card">
+    <h2>电流与功率</h2>
+    <div class="power-row">
+      <div class="power-label">电池侧 <span class="tag">系统合并值</span></div>
+      <div class="power-main" id="batteryPower"><span class="power-i">--</span></div>
+    </div>
+    <div class="power-row">
+      <div class="power-label">输入侧</div>
+      <div class="power-list" id="inputPower"><div class="power-main"><span class="power-i">--</span></div></div>
+    </div>
+    <p class="hint">功率按电流 × 电压估算，未扣转换损耗；电压为对应测点实测值。电池电流使用系统合并值，不含主/副电池分路。输入侧只显示在线源。</p>
+  </section>
+
+  <section class="card">
+    <h2>充电上限</h2>
+    <p class="hint">达到“暂停电量”后停止充电；停充后要等电量降到“恢复电量”才重新充电。这是借鉴 ACC 的 pause/resume 逻辑。</p>
+    <div class="grid">
+      <label class="field">暂停充电电量 (%)
+        <input id="pause" type="number" min="30" max="100" step="1" inputmode="numeric" placeholder="例如 80">
+      </label>
+      <label class="field">恢复充电电量 (%)
+        <input id="resume" type="number" min="15" max="99" step="1" inputmode="numeric" placeholder="例如 78">
+      </label>
+    </div>
+    <div class="presets">
+      <button type="button" data-preset="60">60</button>
+      <button type="button" data-preset="70">70</button>
+      <button type="button" data-preset="80">80</button>
+      <button type="button" data-preset="85">85</button>
+      <button type="button" data-preset="90">90</button>
+      <button type="button" data-preset="100">100</button>
+    </div>
+    <div class="buttons">
+      <button id="apply" class="primary" type="button">应用上限</button>
+      <button id="clear" class="ghost" type="button">关闭上限</button>
+    </div>
+    <p class="hint" id="limitNote">当前：--</p>
+    <p id="limitMessage" class="message"></p>
+  </section>
+
+  <section class="card">
+    <h2>旁路供电</h2>
+    <label class="switch"><input id="bypass" type="checkbox"> 停充并保留外部供电</label>
+    <p class="hint">开启后无视上限，插电时始终不充电池，只使用外部供电；拔电后仍由电池供电。</p>
+    <label class="field" style="margin-top:12px; max-width:240px;">旁路低电保护阈值 (%)
+      <input id="bypassMin" type="number" min="5" max="50" step="1" inputmode="numeric" placeholder="20">
+    </label>
+    <div class="buttons">
+      <button id="applyBypassMin" class="ghost" type="button">保存阈值</button>
+    </div>
+    <p class="hint">旁路开启时，电量降到该阈值以下会临时允许充电；充到阈值 +2% 后恢复旁路。</p>
+    <p id="bypassMessage" class="message"></p>
+  </section>
+
+  <section class="card">
+    <h2>原始状态</h2>
+    <div class="refresh">刷新时间：<strong id="refreshTimeValue">--</strong><span>（设备时间，每 5 秒自动刷新）</span></div>
+    <pre id="detail">正在读取…</pre>
+  </section>
+
+  <footer>
+    逻辑参考 ACC 的 pause_capacity / resume_capacity；底层只写 Moto 的 force_charging_disable，不修改 upper_limit。
+  </footer>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var CLI_CANDIDATES = [
+    '/data/adb/modules/arcfox-charge/bin/arcfox-charge',
+    '/data/adb/modules_update/arcfox-charge/bin/arcfox-charge'
+  ];
+  var cliPath = null;
+  var actionBusy = false;
+  var refreshing = false;
+  var loadSeq = 0;
+  var dirty = false;
+  var lastState = {};
+
+  function $(id) { return document.getElementById(id); }
+
+  function setMessage(text, kind, target) {
+    var el = $(target || 'message');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'message' + (kind ? ' ' + kind : '');
+  }
+
+  function setActionUi(pending) {
+    var els = document.querySelectorAll('button, #bypass');
+    Array.prototype.forEach.call(els, function (el) {
+      el.disabled = !!pending;
+    });
+  }
+
+  function execRoot(cmd) {
+    return new Promise(function (resolve) {
+      var ksu = (typeof window !== 'undefined' && window.ksu) ? window.ksu : null;
+      if (!ksu || typeof ksu.exec !== 'function') {
+        resolve({ errno: -1, stdout: '', stderr: 'KernelSU WebUI 接口不可用' });
+        return;
+      }
+      var name = '__arcfox_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1000000);
+      var finished = false;
+      function finish(errno, stdout, stderr) {
+        if (finished) return;
+        finished = true;
+        try { delete window[name]; } catch (e) { /* ignore */ }
+        var code = parseInt(errno, 10);
+        if (isNaN(code)) code = -1;
+        resolve({
+          errno: code,
+          stdout: stdout === undefined || stdout === null ? '' : String(stdout),
+          stderr: stderr === undefined || stderr === null ? '' : String(stderr)
+        });
+      }
+      window[name] = finish;
+      setTimeout(function () {
+        if (!finished) finish(-1, '', 'ksu.exec 超时');
+      }, 15000);
+      try {
+        var ret = ksu.exec(cmd, JSON.stringify({}), name);
+        if (typeof ret === 'string') finish(0, ret, '');
+      } catch (e) {
+        finish(-1, '', String(e));
+      }
+    });
+  }
+
+  async function ensureCli() {
+    if (cliPath) return cliPath;
+    for (var i = 0; i < CLI_CANDIDATES.length; i++) {
+      var p = CLI_CANDIDATES[i];
+      var r = await execRoot("test -f '" + p + "' && echo ok");
+      if (r.errno === 0 && r.stdout.indexOf('ok') >= 0) {
+        cliPath = p;
+        return p;
+      }
+    }
+    throw new Error('找不到 arcfox-charge 命令；请在 KernelSU 中启用模块并重启');
+  }
+
+  async function runCli(args) {
+    var p = await ensureCli();
+    var r = await execRoot("sh '" + p + "' " + args);
+    if (r.errno !== 0) {
+      throw new Error((r.stderr || r.stdout || '命令失败').trim() || ('退出码 ' + r.errno));
+    }
+    return r.stdout;
+  }
+
+  function parseKV(text) {
+    var out = {};
+    String(text || '').split(/\r?\n/).forEach(function (line) {
+      var i = line.indexOf('=');
+      if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    });
+    return out;
+  }
+
+  function zhStatus(value) {
+    if (value === 'Charging') return '充电中';
+    if (value === 'Discharging') return '放电中';
+    if (value === 'Not charging') return '未充电';
+    if (value === 'Full') return '已充满';
+    if (value === 'Unknown') return '未知';
+    return value || '--';
+  }
+
+  function numberOrNull(value) {
+    if (value === undefined || value === null || value === '' || value === '?') return null;
+    var n = Number(value);
+    return isFinite(n) ? n : null;
+  }
+
+  function fmtCurrent(ua, signed) {
+    if (ua === null) return '--';
+    var a = ua / 1000000;
+    if (Math.abs(a) >= 1) {
+      return (signed && a > 0 ? '+' : '') + a.toFixed(2) + ' A';
+    }
+    var ma = Math.round(ua / 1000);
+    return (signed && ma > 0 ? '+' : '') + ma + ' mA';
+  }
+
+  function fmtPower(ua, uv, signed) {
+    if (ua === null || uv === null) return '--';
+    var uw = (ua * uv) / 1000000;
+    if (Math.abs(uw) >= 1000000) {
+      var w = uw / 1000000;
+      return (signed && w > 0 ? '+' : '') + w.toFixed(2) + ' W';
+    }
+    var mw = Math.round(uw / 1000);
+    return (signed && mw > 0 ? '+' : '') + mw + ' mW';
+  }
+
+  function fmtVoltage(uv) {
+    if (uv === null) return '--';
+    return (uv / 1000000).toFixed(2) + ' V';
+  }
+
+  function directionOf(ua) {
+    if (ua === null) return { text: '未知', cls: 'dir-idle' };
+    if (ua > 10000) return { text: '充电', cls: 'dir-charge' };
+    if (ua < -10000) return { text: '放电', cls: 'dir-discharge' };
+    return { text: '静置', cls: 'dir-idle' };
+  }
+
+  function inputItem(label, ua, uv) {
+    return '<div class="input-item"><span class="tag">' + label + '</span>' +
+      '<span class="power-i">' + fmtCurrent(ua, false) + '</span>' +
+      '<span class="power-v">' + fmtVoltage(uv) + '</span>' +
+      '<span class="power-p">' + fmtPower(ua, uv, false) + '</span></div>';
+  }
+
+  function renderPower(s) {
+    var battUa = numberOrNull(s.BATTERY_CURRENT);
+    var battUv = numberOrNull(s.BATTERY_VOLTAGE);
+    var dir = directionOf(battUa);
+    $('batteryPower').innerHTML = '<span class="power-i">' + fmtCurrent(battUa, true) + '</span>' +
+      '<span class="power-v">' + fmtVoltage(battUv) + '</span>' +
+      '<span class="power-p">' + fmtPower(battUa, battUv, true) + '</span>' +
+      (battUa === null ? '' : '<span class="dir ' + dir.cls + '">' + dir.text + '</span>');
+
+    var rows = [];
+    if (s.USB_ONLINE === '1') {
+      rows.push(inputItem('USB', numberOrNull(s.USB_CURRENT), numberOrNull(s.USB_VOLTAGE)));
+    }
+    if (s.WIRELESS_ONLINE === '1') {
+      rows.push(inputItem('无线', numberOrNull(s.WIRELESS_CURRENT), numberOrNull(s.WIRELESS_VOLTAGE)));
+    }
+    if (rows.length === 0) {
+      $('inputPower').innerHTML = '<div class="power-main"><span class="power-i">--</span><span class="power-p">未接电</span></div>';
+    } else {
+      $('inputPower').innerHTML = rows.join('');
+    }
+  }
+
+  function addWarning(text) {
+    var wrap = $('warnings');
+    if (!wrap) return;
+    var div = document.createElement('div');
+    div.className = 'warning';
+    div.textContent = text;
+    wrap.appendChild(div);
+  }
+
+  function render(s, updateInputs) {
+    lastState = s;
+    $('battery').textContent = (s.BATTERY_CAPACITY || '--') + '%';
+    $('chargeState').textContent = zhStatus(s.BATTERY_STATUS);
+    var usb = s.USB_ONLINE === '1';
+    var wls = s.WIRELESS_ONLINE === '1';
+    $('power').textContent = (usb && wls) ? 'USB + 无线' : wls ? '无线' : usb ? 'USB' : '未接电';
+    var tempRaw = parseInt(s.BATTERY_TEMP, 10);
+    $('temp').textContent = isNaN(tempRaw) ? '--' : (tempRaw / 10).toFixed(1) + ' °C';
+    $('decision').textContent = s.DECISION === 'stop' ? '停充（外部供电）' : s.DECISION === 'allow' ? '允许充电' : '未知';
+    $('forceState').textContent = s.FORCE_APPLIED === '1' ? '已停充' : s.FORCE_APPLIED === '0' ? '未停充' : '未知';
+    $('bypass').checked = s.BYPASS === '1';
+    $('refreshTimeValue').textContent = s.UPDATED_AT || '未知';
+    renderPower(s);
+    if (updateInputs && !dirty) {
+      $('bypassMin').value = s.BYPASS_MIN || '20';
+    }
+
+    if (s.PAUSE_CAPACITY === 'off') {
+      $('limitNote').textContent = '当前：上限已关闭';
+    } else {
+      $('limitNote').textContent = '当前：暂停 ' + s.PAUSE_CAPACITY + '% / 恢复 ' + s.RESUME_CAPACITY + '%';
+      if (updateInputs && !dirty) {
+        $('pause').value = s.PAUSE_CAPACITY;
+        $('resume').value = s.RESUME_CAPACITY;
+        dirty = false;
+      }
+    }
+
+    var wrap = $('warnings');
+    wrap.innerHTML = '';
+    if (s.DAEMON_RUNNING !== '1') addWarning('守护进程未运行：上限不会被持续执行。请重启手机，或在终端执行 arcfox-charge daemon start。');
+    if (s.FORCE_ENABLE === '1') addWarning('force_charging_enable=1（会覆盖停充投票）。');
+    if (s.FORCE_SUSPEND === '1') addWarning('force_charger_suspend=1（会切断充电输入）。');
+    if (s.UPPER_LIMIT && s.UPPER_LIMIT !== '-1' && s.UPPER_LIMIT !== '?' && s.UPPER_LIMIT !== 'unknown') {
+      addWarning('Moto 原生 upper_limit=' + s.UPPER_LIMIT + '（本模块不修改）。若当前电量高于它，系统可能暂停外部输入并放电到该值。');
+    }
+    if (s.LOWER_LIMIT && s.LOWER_LIMIT !== '-1' && s.LOWER_LIMIT !== '?' && s.LOWER_LIMIT !== 'unknown') {
+      addWarning('Moto 原生 lower_limit=' + s.LOWER_LIMIT + ' 非 -1（手动模式只挂起输入，不旁路）。');
+    }
+    if (s.BYPASS_MIN_ACTIVE === '1') {
+      var floor = parseInt(s.BYPASS_MIN, 10);
+      addWarning('旁路低电保护已触发：旁路暂缓，允许充电至 ' +
+        (isNaN(floor) ? '阈值+2' : (floor + 2)) + '% 后恢复旁路。');
+    }
+
+    $('detail').textContent = Object.keys(s).sort().map(function (k) {
+      return k + '=' + s[k];
+    }).join('\n');
+  }
+
+  async function loadState(updateInputs) {
+    var seq = ++loadSeq;
+    var r = await runCli('state');
+    if (seq !== loadSeq) return;
+    render(parseKV(r), !!updateInputs);
+  }
+
+  async function refresh(updateInputs) {
+    if (actionBusy || refreshing) return;
+    refreshing = true;
+    try {
+      await loadState(updateInputs);
+      if (updateInputs) setMessage('');
+    } catch (e) {
+      setMessage('读取失败: ' + (e && e.message ? e.message : e), 'err');
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  async function doCommand(args, successText, updateInputs, target) {
+    if (actionBusy) return;
+    actionBusy = true;
+    setActionUi(true);
+    setMessage('正在应用…', '', target);
+    try {
+      await runCli(args);
+      dirty = false;
+      setMessage(successText, 'ok', target);
+      if (window.ksu && typeof window.ksu.toast === 'function') window.ksu.toast(successText);
+      await loadState(!!updateInputs);
+    } catch (e) {
+      setMessage('失败: ' + (e && e.message ? e.message : e), 'err', target);
+    } finally {
+      actionBusy = false;
+      setActionUi(false);
+    }
+  }
+
+  function applyLimit() {
+    var p = parseInt($('pause').value, 10);
+    var r = parseInt($('resume').value, 10);
+    if (isNaN(p) || p < 30 || p > 100) {
+      setMessage('暂停电量需要是 30-100 的整数', 'err', 'limitMessage');
+      return;
+    }
+    if (isNaN(r) || r < 15 || r >= p) {
+      setMessage('恢复电量需要是 15-' + (p - 1) + ' 的整数（且小于暂停电量）', 'err', 'limitMessage');
+      return;
+    }
+    doCommand('set ' + p + ' ' + r, '已应用：暂停 ' + p + '% / 恢复 ' + r + '%', true, 'limitMessage');
+  }
+
+  function clearLimit() {
+    doCommand('off', '已关闭充电上限', true, 'limitMessage');
+  }
+
+  function toggleBypass() {
+    var on = $('bypass').checked;
+    doCommand('bypass ' + (on ? 'on' : 'off'), on ? '已开启旁路供电' : '已关闭旁路供电', false, 'bypassMessage');
+  }
+
+  function applyBypassMin() {
+    var v = parseInt($('bypassMin').value, 10);
+    if (isNaN(v) || v < 5 || v > 50) {
+      setMessage('低电保护阈值需要是 5-50 的整数', 'err', 'bypassMessage');
+      return;
+    }
+    doCommand('bypass-min ' + v, '已保存低电保护阈值：' + v + '%', true, 'bypassMessage');
+  }
+
+  function applyPreset(percent) {
+    $('pause').value = percent;
+    $('resume').value = Math.max(15, percent - 2);
+    dirty = true;
+    setMessage('已填入 ' + percent + '% / ' + Math.max(15, percent - 2) + '%，点击“应用上限”生效。', '', 'limitMessage');
+  }
+
+  $('refresh').addEventListener('click', function () { refresh(true); });
+  $('apply').addEventListener('click', applyLimit);
+  $('clear').addEventListener('click', clearLimit);
+  $('bypass').addEventListener('change', toggleBypass);
+  $('applyBypassMin').addEventListener('click', applyBypassMin);
+  $('bypassMin').addEventListener('input', function () { dirty = true; });
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-preset]'), function (btn) {
+    btn.addEventListener('click', function () { applyPreset(parseInt(btn.getAttribute('data-preset'), 10)); });
+  });
+
+  $('pause').addEventListener('input', function () {
+    dirty = true;
+    var p = parseInt($('pause').value, 10);
+    var r = parseInt($('resume').value, 10);
+    if (!isNaN(p) && (isNaN(r) || r >= p)) {
+      $('resume').value = Math.max(15, p - 2);
+    }
+  });
+  $('resume').addEventListener('input', function () { dirty = true; });
+
+  if (typeof window.ksu === 'undefined' && typeof ksu === 'undefined') {
+    setMessage('请在 KernelSU 管理器中打开本页面；直接浏览器访问时 ksu.exec 不可用。', 'err');
+  }
+  refresh(true);
+  setInterval(function () { refresh(false); }, 5000);
+})();
+</script>
+</body>
+</html>
