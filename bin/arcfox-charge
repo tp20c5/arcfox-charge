@@ -118,6 +118,103 @@ case "$cmd" in
     echo
     status
     ;;
+  temp)
+    if [ "$#" -lt 1 ]; then
+      echo "错误: temp 需要参数：on|off [停充温度 [恢复温度]]"
+      exit 2
+    fi
+    case "$1" in
+      on) new_temp_protect=1 ;;
+      off) new_temp_protect=0 ;;
+      *) echo "错误: temp 第一个参数必须是 on 或 off（收到: $1）"; exit 2 ;;
+    esac
+    if [ "$#" -gt 3 ]; then
+      echo "错误: temp 参数过多；用法: temp on|off [停充温度 [恢复温度]]"
+      exit 2
+    fi
+    ensure_data || { echo "错误: 无法创建数据目录 $DATA_DIR"; exit 1; }
+    load_config
+    if [ "$#" -ge 2 ]; then
+      s=$(normalize_temp_stop "$2") || {
+        echo "错误: 停充温度必须是 ${MIN_TEMP_STOP}-${MAX_TEMP_STOP} 的整数（收到: $2）"
+        exit 2
+      }
+      if [ "$#" -ge 3 ]; then
+        r=$(normalize_temp_resume "$3") || {
+          echo "错误: 恢复温度必须是 ${MIN_TEMP_RESUME}-${MAX_TEMP_RESUME} 的整数（收到: $3）"
+          exit 2
+        }
+      else
+        r=$(default_resume_for_temp_stop "$s")
+      fi
+      [ $((s - r)) -ge "$TEMP_MIN_GAP" ] || {
+        echo "错误: 恢复温度（$r）必须比停充温度（$s）低至少 ${TEMP_MIN_GAP}°C"
+        exit 2
+      }
+      TEMP_STOP=$s
+      TEMP_RESUME=$r
+    fi
+    TEMP_PROTECT=$new_temp_protect
+    save_config || { echo "错误: 无法保存配置"; exit 1; }
+    apply_all
+    if [ "$TEMP_PROTECT" = 1 ]; then
+      echo "已启用温度保护: 电池温度 >= ${TEMP_STOP}°C 时停充，降至 <= ${TEMP_RESUME}°C 且持续至少 ${TEMP_MIN_STOP} 秒后恢复（连续 2 次采样确认）。"
+    else
+      echo "已关闭温度保护。"
+    fi
+    echo
+    status
+    ;;
+  calibrate)
+    if [ "$#" -lt 1 ]; then
+      echo "错误: calibrate 需要参数：on|off [天数]"
+      exit 2
+    fi
+    case "$1" in
+      on|ON) new_cal_on=1 ;;
+      off|OFF) new_cal_on=0 ;;
+      *) echo "错误: calibrate 第一个参数必须是 on 或 off（收到: $1）"; exit 2 ;;
+    esac
+    if [ "$#" -gt 2 ]; then
+      echo "错误: calibrate 参数过多；用法: calibrate on|off [天数]"
+      exit 2
+    fi
+    ensure_data || { echo "错误: 无法创建数据目录 $DATA_DIR"; exit 1; }
+    load_config
+    if [ "$new_cal_on" = 0 ]; then
+      if [ "$#" -ge 2 ]; then
+        echo "错误: 关闭维护性充满时不能指定天数；用法: calibrate off"
+        exit 2
+      fi
+      CALIBRATE_DAYS=off
+    else
+      if [ "$#" -ge 2 ]; then
+        new_cal_days=$(normalize_calibrate_days "$2") || {
+          echo "错误: 维护周期必须是 ${MIN_CALIBRATE_DAYS}-${MAX_CALIBRATE_DAYS} 的整数天数（收到: $2）"
+          exit 2
+        }
+        [ "$new_cal_days" != off ] || {
+          echo "错误: 启用维护性充满时需要 ${MIN_CALIBRATE_DAYS}-${MAX_CALIBRATE_DAYS} 的整数天数"
+          exit 2
+        }
+      else
+        case "$CALIBRATE_DAYS" in
+          ''|off|*[!0-9]*) new_cal_days=$DEFAULT_CALIBRATE_DAYS ;;
+          *) new_cal_days=$CALIBRATE_DAYS ;;
+        esac
+      fi
+      CALIBRATE_DAYS=$new_cal_days
+    fi
+    save_config || { echo "错误: 无法保存配置"; exit 1; }
+    apply_all
+    if [ "$CALIBRATE_DAYS" = off ]; then
+      echo "已关闭维护性充满（自动校准）。"
+    else
+      echo "已启用维护性充满: 每 ${CALIBRATE_DAYS} 天未到 100% 时，下次插电自动充到 100% 并收尾（旁路期间不执行；原厂 upper_limit 拦截时仅提示）。"
+    fi
+    echo
+    status
+    ;;
   apply)
     load_config
     apply_force

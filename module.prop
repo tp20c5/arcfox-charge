@@ -1,6 +1,6 @@
 id=arcfox-charge
 name=ArcFox 充电控制
-version=v0.3.1
-versionCode=301
+version=v0.5.1
+versionCode=510
 author=tp20c5
-description=使用 Moto force_charging_disable 实现充电上限/旁路（pause/resume 借鉴 ACC，旁路低电保护默认 20%），WebUI 含电流/功率与刷新时间，停充后输入异常自动重协商；需 KernelSU root。
+description=使用 Moto force_charging_disable 实现充电上限/旁路、可选温度保护与维护性充满（默认30天）；WebUI 含电流/功率与刷新时间，停充后输入异常或停在低功率时自动重协商；需 KernelSU root。

@@ -90,11 +90,15 @@
     .refresh strong { color: var(--fg); font-weight: 700; }
     .refresh span { color: var(--muted); font-weight: 500; }
     .field { display: flex; flex-direction: column; gap: 6px; font-size: .86rem; color: var(--muted); }
-    .field input {
+    .field-label { display: block; font-size: .86rem; color: var(--muted); margin-top: 12px; }
+    .field-row { display: flex; gap: 8px; margin-top: 6px; }
+    .field input, .field-row input {
       width: 100%; padding: 12px; border-radius: 11px; border: 1px solid var(--line);
       background: var(--input-bg); color: var(--fg); font-size: 1.08rem; font-weight: 600;
     }
-    .field input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .field input:focus, .field-row input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .field-row input { flex: 1; min-width: 0; }
+    .field-row button { flex: 0 0 auto; white-space: nowrap; }
     .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     .presets button { padding: 8px 13px; }
     .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
@@ -194,14 +198,45 @@
     <h2>旁路供电</h2>
     <label class="switch"><input id="bypass" type="checkbox"> 停充并保留外部供电</label>
     <p class="hint">开启后无视上限，插电时始终不充电池，只使用外部供电；拔电后仍由电池供电。</p>
-    <label class="field" style="margin-top:12px; max-width:240px;">旁路低电保护阈值 (%)
+    <label class="field-label" for="bypassMin">旁路低电保护阈值 (%)</label>
+    <div class="field-row">
       <input id="bypassMin" type="number" min="5" max="50" step="1" inputmode="numeric" placeholder="20">
-    </label>
-    <div class="buttons">
       <button id="applyBypassMin" class="ghost" type="button">保存阈值</button>
     </div>
     <p class="hint">旁路开启时，电量降到该阈值以下会临时允许充电；充到阈值 +2% 后恢复旁路。</p>
     <p id="bypassMessage" class="message"></p>
+  </section>
+
+  <section class="card">
+    <h2>温度保护</h2>
+    <label class="switch"><input id="tempProtect" type="checkbox"> 启用高温停充保护</label>
+    <p class="hint">默认关闭。启用后电池温度连续 2 次采样达到“停充温度”即停充；停充至少 60 秒且温度连续 2 次采样降到“恢复温度”后才恢复。温度保护优先于电量/旁路规则，温度读取失败时不会新增停充。</p>
+    <div class="grid">
+      <label class="field">停充温度 (°C)
+        <input id="tempStop" type="number" min="35" max="55" step="1" inputmode="numeric" placeholder="40">
+      </label>
+      <label class="field">恢复温度 (°C)
+        <input id="tempResume" type="number" min="30" max="54" step="1" inputmode="numeric" placeholder="35">
+      </label>
+    </div>
+    <div class="buttons">
+      <button id="applyTemp" class="primary" type="button">保存温度保护</button>
+    </div>
+    <p class="hint" id="tempNote">当前：--</p>
+    <p id="tempMessage" class="message"></p>
+  </section>
+
+  <section class="card">
+    <h2>维护性充满</h2>
+    <label class="switch"><input id="calibrateOn" type="checkbox"> 启用自动维护性充满（定期校准电量计）</label>
+    <p class="hint">默认开启。若超过设定天数未充到 100%，下次插电时会临时忽略充电上限，让系统充到 100% 并保持约 20 分钟收尾，然后恢复原上限。旁路开启期间不执行；完成后若仍插着电，会恢复上限并停在 100% 直到拔电。</p>
+    <label class="field-label" for="calibrateDays">最长间隔（天）</label>
+    <div class="field-row">
+      <input id="calibrateDays" type="number" min="1" max="365" step="1" inputmode="numeric" placeholder="30">
+      <button id="applyCalibrate" class="primary" type="button">保存维护性充满</button>
+    </div>
+    <p class="hint" id="calibrateNote">当前：--</p>
+    <p id="calibrateMessage" class="message"></p>
   </section>
 
   <section class="card">
@@ -240,7 +275,7 @@
   }
 
   function setActionUi(pending) {
-    var els = document.querySelectorAll('button, #bypass');
+    var els = document.querySelectorAll('button, #bypass, #tempProtect, #calibrateOn');
     Array.prototype.forEach.call(els, function (el) {
       el.disabled = !!pending;
     });
@@ -407,13 +442,59 @@
     $('power').textContent = (usb && wls) ? 'USB + 无线' : wls ? '无线' : usb ? 'USB' : '未接电';
     var tempRaw = parseInt(s.BATTERY_TEMP, 10);
     $('temp').textContent = isNaN(tempRaw) ? '--' : (tempRaw / 10).toFixed(1) + ' °C';
-    $('decision').textContent = s.DECISION === 'stop' ? '停充（外部供电）' : s.DECISION === 'allow' ? '允许充电' : '未知';
+    var decisionText = '未知';
+    if (s.DECISION === 'stop') {
+      if (s.DECISION_REASON === 'temp') decisionText = '停充（温度保护）';
+      else if (s.DECISION_REASON === 'bypass') decisionText = '停充（旁路）';
+      else if (s.DECISION_REASON === 'capacity') decisionText = '停充（充电上限）';
+      else decisionText = '停充（外部供电）';
+    } else if (s.DECISION === 'allow') {
+      if (s.DECISION_REASON === 'bypass_min') decisionText = '允许充电（旁路低电保护）';
+      else if (s.DECISION_REASON === 'calibration') decisionText = '允许充电（维护性充满）';
+      else decisionText = '允许充电';
+    }
+    $('decision').textContent = decisionText;
     $('forceState').textContent = s.FORCE_APPLIED === '1' ? '已停充' : s.FORCE_APPLIED === '0' ? '未停充' : '未知';
     $('bypass').checked = s.BYPASS === '1';
     $('refreshTimeValue').textContent = s.UPDATED_AT || '未知';
     renderPower(s);
     if (updateInputs && !dirty) {
       $('bypassMin').value = s.BYPASS_MIN || '20';
+      $('tempProtect').checked = s.TEMP_PROTECT === '1';
+      $('tempStop').value = s.TEMP_STOP || '40';
+      $('tempResume').value = s.TEMP_RESUME || '35';
+      $('calibrateOn').checked = s.CALIBRATE_DAYS !== 'off';
+      $('calibrateDays').value = (s.CALIBRATE_DAYS && s.CALIBRATE_DAYS !== 'off') ? s.CALIBRATE_DAYS : '30';
+    }
+    if (s.TEMP_PROTECT === '1') {
+      $('tempNote').textContent = '当前：停充 ' + s.TEMP_STOP + '°C / 恢复 ' + s.TEMP_RESUME + '°C' +
+        (s.TEMP_PROTECT_ACTIVE === '1' ? '（已触发停充）' : '');
+    } else {
+      $('tempNote').textContent = '当前：温度保护已关闭（默认）';
+    }
+
+    var calDays = parseInt(s.CALIBRATE_DAYS, 10);
+    if (s.CALIBRATE_DAYS === 'off') {
+      $('calibrateNote').textContent = '当前：维护性充满已关闭';
+    } else {
+      var calAge = parseInt(s.LAST_FULL_AGE_DAYS, 10);
+      var calState = '未到期';
+      if (s.CALIBRATION_DUE === '1') {
+        if (s.CALIBRATION_ACTIVE === '1') {
+          if (s.CALIBRATION_HOLD === '1') calState = '进行中（已到 100%，保持收尾）';
+          else if (s.USB_ONLINE === '1' || s.WIRELESS_ONLINE === '1') calState = '进行中（忽略上限，充到 100% 后保持收尾）';
+          else calState = '已到期（下次插电自动充满，忽略上限）';
+        } else if (s.BYPASS === '1') {
+          calState = '已到期（旁路开启中，暂不执行）';
+        } else {
+          calState = '已到期（当前无充电上限，会自然充满）';
+        }
+      }
+      var calParts = [];
+      calParts.push(isFinite(calDays) ? ('每 ' + calDays + ' 天') : '每 30 天');
+      calParts.push(isFinite(calAge) ? ('上次到 100%（或开始计时）：约 ' + calAge + ' 天前') : '上次到 100%：未记录');
+      calParts.push(calState);
+      $('calibrateNote').textContent = '当前：' + calParts.join('；');
     }
 
     if (s.PAUSE_CAPACITY === 'off') {
@@ -435,13 +516,26 @@
     if (s.UPPER_LIMIT && s.UPPER_LIMIT !== '-1' && s.UPPER_LIMIT !== '?' && s.UPPER_LIMIT !== 'unknown') {
       addWarning('Moto 原生 upper_limit=' + s.UPPER_LIMIT + '（本模块不修改）。若当前电量高于它，系统可能暂停外部输入并放电到该值。');
     }
+    if (s.CALIBRATION_BLOCKED === '1') {
+      addWarning('维护性充满已到期，但 Moto 原厂 upper_limit=' + s.UPPER_LIMIT + ' 可能把充电截在 ' + s.UPPER_LIMIT + '%，导致无法到 100%；本模块不修改 upper_limit（可拔插充电器尝试解除原厂限制）。');
+    }
     if (s.LOWER_LIMIT && s.LOWER_LIMIT !== '-1' && s.LOWER_LIMIT !== '?' && s.LOWER_LIMIT !== 'unknown') {
       addWarning('Moto 原生 lower_limit=' + s.LOWER_LIMIT + ' 非 -1（手动模式只挂起输入，不旁路）。');
     }
     if (s.BYPASS_MIN_ACTIVE === '1') {
       var floor = parseInt(s.BYPASS_MIN, 10);
-      addWarning('旁路低电保护已触发：旁路暂缓，允许充电至 ' +
-        (isNaN(floor) ? '阈值+2' : (floor + 2)) + '% 后恢复旁路。');
+      if (s.TEMP_PROTECT_ACTIVE === '1') {
+        addWarning('旁路低电保护已触发，但当前被温度保护拦截；温度恢复后才会按低电保护策略允许充电。');
+      } else {
+        addWarning('旁路低电保护已触发：旁路暂缓，允许充电至 ' +
+          (isNaN(floor) ? '阈值+2' : (floor + 2)) + '% 后恢复旁路。');
+      }
+    }
+    if (s.TEMP_PROTECT_ACTIVE === '1') {
+      addWarning('温度保护已触发：电池温度达到停充阈值，已停充；降至恢复温度并保持至少 60 秒后恢复。');
+    }
+    if (s.TEMP_PROTECT === '1' && numberOrNull(s.BATTERY_TEMP) === null) {
+      addWarning('电池温度读取失败：温度保护不会新增停充（已触发的停充保持）。');
     }
 
     $('detail').textContent = Object.keys(s).sort().map(function (k) {
@@ -511,6 +605,29 @@
     doCommand('bypass ' + (on ? 'on' : 'off'), on ? '已开启旁路供电' : '已关闭旁路供电', false, 'bypassMessage');
   }
 
+  function applyTempProtect() {
+    var on = $('tempProtect').checked;
+    var stop = parseInt($('tempStop').value, 10);
+    var resume = parseInt($('tempResume').value, 10);
+    if (isNaN(stop) || stop < 35 || stop > 55) {
+      setMessage('停充温度需要是 35-55 的整数', 'err', 'tempMessage');
+      return;
+    }
+    if (isNaN(resume) || resume < 30 || resume > 54) {
+      setMessage('恢复温度需要是 30-54 的整数', 'err', 'tempMessage');
+      return;
+    }
+    if (stop - resume < 2) {
+      setMessage('恢复温度必须比停充温度低至少 2°C', 'err', 'tempMessage');
+      return;
+    }
+    var args = 'temp ' + (on ? 'on' : 'off') + ' ' + stop + ' ' + resume;
+    var success = on
+      ? '已启用温度保护：' + stop + '°C 停充 / ' + resume + '°C 恢复'
+      : '已关闭温度保护（阈值已保存）';
+    doCommand(args, success, true, 'tempMessage');
+  }
+
   function applyBypassMin() {
     var v = parseInt($('bypassMin').value, 10);
     if (isNaN(v) || v < 5 || v > 50) {
@@ -518,6 +635,20 @@
       return;
     }
     doCommand('bypass-min ' + v, '已保存低电保护阈值：' + v + '%', true, 'bypassMessage');
+  }
+
+  function applyCalibrate() {
+    var on = $('calibrateOn').checked;
+    var days = parseInt($('calibrateDays').value, 10);
+    if (on && (isNaN(days) || days < 1 || days > 365)) {
+      setMessage('维护周期需要是 1-365 的整数天数', 'err', 'calibrateMessage');
+      return;
+    }
+    if (on) {
+      doCommand('calibrate on ' + days, '已启用维护性充满：每 ' + days + ' 天未到 100% 时自动充满', true, 'calibrateMessage');
+    } else {
+      doCommand('calibrate off', '已关闭维护性充满', true, 'calibrateMessage');
+    }
   }
 
   function applyPreset(percent) {
@@ -533,6 +664,20 @@
   $('bypass').addEventListener('change', toggleBypass);
   $('applyBypassMin').addEventListener('click', applyBypassMin);
   $('bypassMin').addEventListener('input', function () { dirty = true; });
+  $('applyTemp').addEventListener('click', applyTempProtect);
+  $('tempProtect').addEventListener('change', function () { dirty = true; });
+  $('applyCalibrate').addEventListener('click', applyCalibrate);
+  $('calibrateOn').addEventListener('change', function () { dirty = true; });
+  $('calibrateDays').addEventListener('input', function () { dirty = true; });
+  $('tempStop').addEventListener('input', function () {
+    dirty = true;
+    var stop = parseInt($('tempStop').value, 10);
+    var resume = parseInt($('tempResume').value, 10);
+    if (!isNaN(stop) && (isNaN(resume) || resume >= stop || stop - resume < 2)) {
+      $('tempResume').value = Math.max(30, stop - 5);
+    }
+  });
+  $('tempResume').addEventListener('input', function () { dirty = true; });
 
   Array.prototype.forEach.call(document.querySelectorAll('[data-preset]'), function (btn) {
     btn.addEventListener('click', function () { applyPreset(parseInt(btn.getAttribute('data-preset'), 10)); });

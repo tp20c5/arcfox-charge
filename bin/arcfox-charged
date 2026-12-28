@@ -2,7 +2,8 @@
 # arcfox-charge 后台守护进程：
 # 只读电池 capacity，控制 Moto 的 force_charging_disable 开关，实现：
 #   - 充电上限（借鉴 ACC 的 pause/resume）：cap >= PAUSE 停充，停充后保持到 cap <= RESUME 才恢复；
-#   - 旁路：BYPASS=1 时始终停充（外部供电且不充电池）。
+#   - 旁路：BYPASS=1 时始终停充（外部供电且不充电池）；
+#   - 温度保护：TEMP_PROTECT=1 时电池温度达到阈值后停充，降温并保持最短时间后恢复。
 BIN_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
 MODDIR=${BIN_DIR%/bin}
 . "$MODDIR/bin/lib.sh"
@@ -39,12 +40,26 @@ last_cfg=""
 last_warn=""
 last_cap=""
 last_missing="no"
+renego_low_hits=0
+renego_low_miss=0
+low_renego_used=0
+low_renego_warned=0
+last_want=""
+poll_seconds=5
+if [ "$TEST_MODE" = 1 ] && [ -n "${ARCFOX_CHARGE_POLL_SECONDS:-}" ]; then
+  case "$ARCFOX_CHARGE_POLL_SECONDS" in
+    ''|*[!0-9]*) ;;
+    *)
+      [ "$ARCFOX_CHARGE_POLL_SECONDS" -ge 1 ] 2>/dev/null && poll_seconds=$ARCFOX_CHARGE_POLL_SECONDS
+      ;;
+  esac
+fi
 
 while :; do
   load_config
-  cfg="$PAUSE_CAPACITY/$RESUME_CAPACITY/$BYPASS/$BYPASS_MIN"
+  cfg="$PAUSE_CAPACITY/$RESUME_CAPACITY/$BYPASS/$BYPASS_MIN/$TEMP_PROTECT/$TEMP_STOP/$TEMP_RESUME/$CALIBRATE_DAYS"
   if [ "$cfg" != "$last_cfg" ]; then
-    log "配置: PAUSE_CAPACITY=$PAUSE_CAPACITY RESUME_CAPACITY=$RESUME_CAPACITY BYPASS=$BYPASS BYPASS_MIN=$BYPASS_MIN"
+    log "配置: PAUSE_CAPACITY=$PAUSE_CAPACITY RESUME_CAPACITY=$RESUME_CAPACITY BYPASS=$BYPASS BYPASS_MIN=$BYPASS_MIN TEMP_PROTECT=$TEMP_PROTECT TEMP_STOP=$TEMP_STOP TEMP_RESUME=$TEMP_RESUME CALIBRATE_DAYS=$CALIBRATE_DAYS"
     last_cfg=$cfg
   fi
 
@@ -72,6 +87,13 @@ while :; do
 
   # 若本模块记录为“已停充”，但电量仍明显上升，说明停充投票可能被外部清除，重新写入。
   want=$(desired_force 2>/dev/null)
+  if [ "$want" != "$last_want" ]; then
+    if [ "$want" = 1 ]; then
+      low_renego_used=0
+      low_renego_warned=0
+    fi
+    last_want=$want
+  fi
   cap=$(capacity 2>/dev/null)
   if [ "$want" = 1 ] && [ "$before_state" = 1 ] && [ -n "$cap" ] && [ -n "$last_cap" ]; then
     if [ "$cap" -gt "$last_cap" ] 2>/dev/null; then
@@ -83,19 +105,56 @@ while :; do
   fi
   last_cap=$cap
 
-  # 停充中若输入在线但输入电流接近 0、电池在放电，输入路径可能没接上。
-  # 用 force_charger_suspend 1→0 模拟一次重插；冷却时间内不重复触发。
+  # 停充中若输入在线但输入电流接近 0、电池在放电，输入路径可能没接上；
+  # 或者输入停在低功率（例如约 70mA）不随负载上升，电池持续补差。
+  # 两种情况都用 force_charger_suspend 1→0 模拟一次重插。低功率状态的电池电流
+  # 本身在正负间抖动，因此在 RENEGO_LOW_WINDOW 次采样窗口内累计
+  # RENEGO_LOW_CONFIRM 次落在放电区间就触发；冷却时间内不重复。
   if [ "$want" = 1 ]; then
-    now=$(date +%s 2>/dev/null || echo 0)
-    last_renego=$(cat "$DATA_DIR/renego_last" 2>/dev/null)
-    case "$last_renego" in ''|*[!0-9]*) last_renego=0 ;; esac
-    if [ $((now - last_renego)) -ge "$RENEGO_COOLDOWN" ] && input_renegotiation_needed; then
-      if renegotiate_input; then
-        echo "$now" > "$DATA_DIR/renego_last" 2>/dev/null
-        log "检测到停充输入异常，已触发输入重协商"
+    urgent=0
+    if input_renegotiation_needed; then
+      urgent=1
+    fi
+    if input_low_power_discharge; then
+      renego_low_hits=$((renego_low_hits + 1))
+      renego_low_miss=0
+    else
+      renego_low_miss=$((renego_low_miss + 1))
+      if [ "$renego_low_miss" -ge "$RENEGO_LOW_WINDOW" ]; then
+        renego_low_hits=0
+        renego_low_miss=0
       fi
     fi
+    low_ready=0
+    if [ "$renego_low_hits" -ge "$RENEGO_LOW_CONFIRM" ] && [ "$low_renego_used" -lt "$RENEGO_LOW_ATTEMPTS" ]; then
+      low_ready=1
+    fi
+    if [ "$renego_low_hits" -ge "$RENEGO_LOW_CONFIRM" ] && [ "$low_renego_used" -ge "$RENEGO_LOW_ATTEMPTS" ] && [ "$low_renego_warned" = 0 ]; then
+      log "低输入且电池放电持续存在，自动重协商未恢复；请重新放置充电器"
+      low_renego_warned=1
+    fi
+    if [ "$urgent" = 1 ] || [ "$low_ready" = 1 ]; then
+      now=$(date +%s 2>/dev/null || echo 0)
+      last_renego=$(cat "$DATA_DIR/renego_last" 2>/dev/null)
+      case "$last_renego" in ''|*[!0-9]*) last_renego=0 ;; esac
+      if [ $((now - last_renego)) -ge "$RENEGO_COOLDOWN" ]; then
+        if renegotiate_input; then
+          echo "$now" > "$DATA_DIR/renego_last" 2>/dev/null
+          if [ "$urgent" = 1 ]; then
+            log "检测到停充输入异常（输入电流 <20mA），已触发输入重协商"
+          else
+            log "检测到停充输入异常（低输入且电池放电），已触发输入重协商"
+            low_renego_used=$((low_renego_used + 1))
+          fi
+          renego_low_hits=0
+          renego_low_miss=0
+        fi
+      fi
+    fi
+  else
+    renego_low_hits=0
+    renego_low_miss=0
   fi
 
-  sleep 5
+  sleep "$poll_seconds"
 done

@@ -170,11 +170,39 @@ adaptive: upper=-1 lower=-1 blocking=0
 - 测试期间 `usb/current_now` 在 `usb/online=0` 时仍出现非零读数（如 819 mA），该字段在未接 USB 时具有误导性；
   无线场景应以 `wireless/online`、`battery/current_now`、`CDIS/CSUS` 为准。
 
+### 3.2 停充状态下电池电流读数的抖动（2026-12-28）
+
+- 条件：60% 停充（`force=1`）、无线充电板、`CDIS=1/CSUS=0`、`battery/status=Not charging`、`TEMP_PROTECT=1`。
+- 观测：`wireless/current_now` 稳定约 `69–72mA @ ~8.99V`（约 0.65W）；`battery/current_now`
+  （等于 `main_battery/current_now`，`flip_battery` 仅 0–2mA）在约 `-1.03A ~ +0.09A` 间秒级跳变；
+  30 秒内 `charge_counter` 不变，约 60 次采样平均约 `-0.1A`，容量 59% 稳定（偶有 60→59）。
+- 对照：临时 `set 60 59` 让电池从 59% 充到 60% 的 30 秒采样里，电池约 `1.2–1.55A × ~4.1V ≈ 5–6.4W`，
+  无线输入约 `781–784mA × ~8.95V ≈ 7.0W`，输入大于电池，符合转换损耗；到 60% 后 `force=1` 停充。
+- 结论：停充后无线输入停在低功率（约 72mA），不足以覆盖屏幕/系统瞬时负载，电池作为缓冲池在充放电之间补差，
+  叠加主电池电流采样噪声，WebUI 用单次 `current_now × voltage_now` 算出的电池侧充/放电功率就会出现远大于
+  输入侧、方向跳变的瞬时值，不是模块在反复停充。自动重协商只在停充切换时触发一次（23:01:17 `force=1`，
+  23:01:25 `force_charger_suspend` 1→0，随后无线输入恢复约 72mA），45 秒冷却内不重复。模块控制决策不使用
+  `battery/current_now`。
+- 临时测试 `set 60 59` 后已恢复 `60/58`，最终 59%、`FORCE_APPLIED=1`、`DECISION_REASON=capacity`；
+  临时测试文件已删除。
+- 后续（2026-12-28 23:52）：用户把手机拿起再放回同一无线位置后，日志在 23:52:27 出现一次输入重协商；
+  无线输入由固定在约 69–72mA 恢复为随负载变化的 75–319mA，电池电流回到约 0mA（静置）。说明该状态是
+  停充后输入路径停在低功率驻留、可通过重协商恢复，而不是电池本身持续充放电。
+- v0.5.1 修复此漏检：保留 `<20mA` 立即触发；新增输入在线、输入电流 <200mA 且在 6 次 5 秒采样窗口内累计
+  2 次电池放电 >=50mA 的确认触发（`RENEGO_LOW_INPUT_UA=200000`、`RENEGO_LOW_CONFIRM=2`、`RENEGO_LOW_WINDOW=6`，45 秒冷却）。
+  主机测试覆盖低功率判定条件、daemon 窗口确认后触发以及冷却期内只触发一次。
+- **真机验证与限制（2026-12-29）**：热更新 active v0.5.1 后临时 `set 61 60` 从 59% 充到 61% 再停充；新检测在 00:18:39
+  命中低输入且电池放电并触发重协商，但无线输入仍固定在约 72mA、电池继续补差，之后重复触发 2 次重协商也未恢复。
+  短暂允许充电（force 0→1）和 `force_charger_suspend` + CDIS 切换等软件序列同样无效；只有物理拿起重新放置能恢复
+  （23:52 的恢复也是物理重放）。因此低功率状态无法通过现有安全节点自动恢复：v0.5.1 改为每个停充周期最多自动尝试 1 次，
+  随后记录一次“需要重新放置充电器”的告警（`RENEGO_LOW_ATTEMPTS=1`），避免每 45 秒重复打断输入。
+  测试后配置恢复为 `PAUSE=60/58`、`BYPASS=0`、`TEMP_PROTECT=1`；电量 61%、无线输入仍为约 72mA，等待用户拿起重放恢复。
+
 ## 4. 为什么 ACC 在 Razr 50 Ultra 上不稳定
 
 ### 4.1 使用了错误的开关
 
-ACC issue [#266](https://github.com/VR-25/acc/issues/266)（Razr 50 Ultra 用户报告）中写到：
+ACC issue [#266](https://github.com/VR-25/acc/issues/266)（就是本机用户提交的）中写到：
 
 > `charging_ switch="/sys/class/qcom-battery/wireless_boost_en 0 1 --" //Because the default charging switch doesn't work.`
 
@@ -280,7 +308,7 @@ echo 0 > /sys/class/power_supply/battery/device/force_charging_disable  # 恢复
 
 ### 5.1 模块 v0.2 的实际实现选择（2026-12-26 补充）
 
-模块源码在仓库根目录（使用说明见 `../README.md`）。它**没有**使用 `upper_limit`，而是：
+模块源码在仓库根目录（使用说明见 `README.md`）。它**没有**使用 `upper_limit`，而是：
 
 - 只写 `/sys/class/power_supply/battery/device/force_charging_disable`；
 - 每 5 秒读一次 `/sys/class/power_supply/battery/capacity`，阈值逻辑借鉴 ACC 的
@@ -324,7 +352,7 @@ echo 0 > /sys/class/power_supply/battery/device/force_charging_disable  # 恢复
 5. 如果想让 ACC 自动识别这台机器，可向上游 `ctrl-files.sh` 增加 `*/force_charging_disable`（注意 ACC 的
    `filter_sw()` 对读失败文件有宽容分支，但仍需验证）。
 
-但 ACC 还依赖用户态轮询电池状态/电流，而测试机双电池的状态/电流存在跳变；因此即使修好开关，也不如 §5.1 的模块方案
+但 ACC 还依赖用户态轮询电池状态/电流，而本机双电池的状态/电流存在跳变；因此即使修好开关，也不如 §5.1 的模块方案
 （只读 `capacity`、不依赖 `status`/`current_now`）稳。
 
 ### 方案 C：kernel 改造（可选）
@@ -353,8 +381,6 @@ echo 0 > /sys/class/power_supply/battery/device/force_charging_disable  # 恢复
    可能是另一备选，但不影响本模块。
 6. **原厂“过充保护”**：Moto 的该功能是“连续插电 3 天后限制到 80%”，不是任意上限设置；使用本模块时留意与它叠加。
    参考：[Motorola 帮助页](https://help.motorola.com/hc/5512/16/global/en-us/T2101254315.html)。
-7. 测试时设备曾多次因无线调试网络弱而 `offline`/`error: closed`；测试脚本已改到设备端运行并带 180s 恢复看门狗，
-   不会因 adb 断开而留在写入状态。若后续继续测试，建议在网络稳定时进行。
 
 ## 7. 设备改动与恢复记录
 
@@ -400,7 +426,7 @@ dmesg: [C:sc7603]: ... CDIS=0, CSUS=0 ... / [C:qti_glink_charger]: ... CDIS=0, C
   `wireless/online=1`，`battery/status=Not charging`、`current_now` 约 `-1~-6 mA`、`battery/temp` 约 `18°C`。
 - WebUI 已实际打开（`me.weishu.kernelsu/.ui.webui.WebUIActivity` 位于前台），截图确认页面显示：
   100% / Not charging / 无线 / 18.0°C / “停充（外部供电）”；暂停 80、恢复 78 输入框及 60–100 预设按钮、
-  “应用上限”“关闭上限”按钮均可见。WebUI 打开期间，配置在 22:06:33 从 `BYPASS=0` 变为 `BYPASS=1`（应是页面上的旁路开关测试）；之后通过 CLI
+  “应用上限”“关闭上限”按钮均可见。WebUI 打开期间，配置在 22:06:33 从 `BYPASS=0` 变为 `BYPASS=1`（应是页面上的旁路开关测试）；之后我通过 CLI
   恢复为 `BYPASS=0`。说明 `ksu.exec` 读取状态和执行配置命令的链路可用。
 - `arcfox-charge` 命令通过 `/system/bin` 覆盖层不可用：模块里存在
   `/data/adb/modules/arcfox-charge/system/bin/arcfox-charge`，但 `/system/bin/arcfox-charge` 不存在
@@ -411,14 +437,12 @@ dmesg: [C:sc7603]: ... CDIS=0, CSUS=0 ... / [C:qti_glink_charger]: ... CDIS=0, C
 - 手机当前 100% 且仍在无线充电板上：因为 100 ≥ 80，模块保持停充（电池不充、由无线输入供电）。要测试
   “充到上限后停充 / 降到恢复值再充”，需要先拔离充电板使用到 70% 左右再插电。
 
-![ArcFox 充电控制 WebUI（v0.2.0 真机截图，暂停 80 / 恢复 78；v0.2.1 已增加电流/功率卡与刷新时间）](screenshots/arcfox-charge-webui-2026-12-26.png)
-
-> 截图抓取时“Not charging”等系统状态值尚未中文化；之后 WebUI 已加入中文映射（充电中/放电中/未充电/已充满），
+> 早期 WebUI 中“Not charging”等系统状态值尚未中文化；之后 WebUI 已加入中文映射（充电中/放电中/未充电/已充满），
 > 重新打开模块 WebUI 后生效。
 
 ### 7.2 v0.2.1 按方案 A 的热更新（2026-12-26 22:50）
 
-确定采用方案 A 后（电池侧/输入侧分开显示；主页面保留系统合并值），对 active 模块做了热更新（未重启）：
+用户确认方案 A 后（电池侧/输入侧分开显示；主页面保留系统合并值），对 active 模块做了热更新（未重启）：
 
 - WebUI 在顶部状态卡后新增“电流与功率”卡：
   - 电池侧用 `battery/current_now`（系统合并值，正=充电、负=放电），`P = current_now × voltage_now`，带充电/放电/静置标记；
@@ -438,7 +462,7 @@ dmesg: [C:sc7603]: ... CDIS=0, CSUS=0 ... / [C:qti_glink_charger]: ... CDIS=0, C
   主机 fake sysfs 测试覆盖了 20% 触发、21% 回差保持、22% 恢复、21% 不回退、20% 再触发；真机在 67%、旁路开启时
   `BYPASS_MIN_ACTIVE=0`，未实际放电到 20% 验证。
 - **UI 反馈**：修复 5 秒自动刷新占用 `busy` 导致按钮点击被丢弃；用户操作与后台刷新分开，按钮操作期间禁用，
-  命令成功后立即显示消息/toast，再异步刷新状态。没有加入震动：测试机 KernelSU Manager 未申请
+  命令成功后立即显示消息/toast，再异步刷新状态。没有加入震动：本机 KernelSU Manager 未申请
   `android.permission.VIBRATE`，WebView 的 `navigator.vibrate(5)` 会被忽略；root `cmd vibrator_manager
   synced oneshot 5` 实测可执行，但单次 shell 调用约 70 ms 起，每次点击都调用会加重延迟，因此采用视觉反馈。
 - **旁路/停充切换复现**：2026-12-27 16:00 左右在 66%、无线充电板上，`BYPASS=0` 允许充电时电池约
@@ -448,7 +472,7 @@ dmesg: [C:sc7603]: ... CDIS=0, CSUS=0 ... / [C:qti_glink_charger]: ... CDIS=0, C
   排除模块轮询；更可能是 Moto/QTI 充电链路在带载切换 `CHG_DISABLE` 时的输入路径过渡。
   用户截图 `Screenshot_20261227-152114.KernelSU.png` 也显示 `PAUSE=60/BYPASS=0/force=1` 时输入 0、电池 -182 mA，
   说明不是旁路专属问题。
-  三张测试截图依次对应：正常充电 66% / 电池 +1.52A / 无线输入 784mA
+  用户提供的三张截图依次对应：正常充电 66% / 电池 +1.52A / 无线输入 784mA
   （[15:19](screenshots/Screenshot_20261227-151954.KernelSU.png)）、
   停充后输入 0 / 电池 -182mA（[15:21](screenshots/Screenshot_20261227-152114.KernelSU.png)）、
   重连后稳态旁路 / 电池 -1mA / 无线输入 131mA（[15:24](screenshots/Screenshot_20261227-152414.KernelSU.png)）。
@@ -459,7 +483,7 @@ dmesg: [C:sc7603]: ... CDIS=0, CSUS=0 ... / [C:qti_glink_charger]: ... CDIS=0, C
   `webroot/index.html`、`module.prop`、`README.md`），daemon 已重启以加载新逻辑。当前真机配置
   `PAUSE_CAPACITY=off / RESUME_CAPACITY=off / BYPASS=1 / BYPASS_MIN=20`，`BYPASS_MIN_ACTIVE=0`，
   `FORCE_APPLIED=1`；最后一次测试时 67%、电池 `Not charging`、无线 `online=1`、输入约 72 mA。低电保护是
-  本次新增的持久功能；`BYPASS=1`/`PAUSE=off` 是测试时的设置，测试中的 `BYPASS=0` 与 `force_charger_suspend=1`
+  本次新增的持久功能；`BYPASS=1`/`PAUSE=off` 是用户设置，测试中的 `BYPASS=0` 与 `force_charger_suspend=1`
   均已恢复。临时脚本和日志已从 `/data/local/tmp` 清理。
 
 ### 7.4 v0.3.1：停充输入路径自动重协商与提示位置修复（2026-12-27）
@@ -481,8 +505,57 @@ dmesg: [C:sc7603]: ... CDIS=0, CSUS=0 ... / [C:qti_glink_charger]: ... CDIS=0, C
   顶部 `#message` 只用于刷新/读取错误。“电流与功率”卡按“电流、电压、功率”顺序显示，电压与功率同为次要样式
   （同字号/字重/颜色），电池侧与输入侧都显示；输入电压是 USB/无线各自实测值。按钮视觉反馈继续使用禁用/按压/即时状态，不加入震动。
 - **版本与测试**：v0.3.1（versionCode 301），构建 `dist/arcfox-charge-v0.3.1.zip`；`sh scripts/test-module.sh`
-  通过，新增了重协商检测、提示元素和按钮反馈的测试。测试期间确认原厂“过充保护”开启且一天未见过热，
-  测试机当前 `upper_limit=-1`，该功能日常未触发；继续观察。
+  通过，新增了重协商检测、提示元素和按钮反馈的测试。用户确认原厂“过充保护”开启且一天未见过热，
+  本机当前 `upper_limit=-1`，该功能日常未触发；继续观察。
+
+### 7.5 v0.4.0：可选温度保护（2026-12-28）
+
+- **探测（只读）**：`battery/temp` 单位为 0.1°C（如 290 = 29.0°C），与 `main_battery` 温区一致；
+  `thermal_zone` 中另有 `mmi_battery`、`flip_battery`、`wireless`、`charger` 等。设备未改动配置。
+- **原厂充电热保护**：
+  - `/vendor/etc/thermal-engine-arcfox.conf` 用皮肤温度 `FRONT_TEMP` 做充电限流：
+    `primary_charge` 在 28/31/33/35/37/39/40°C 七档降流（清阈值为 26/29/31/33/35/37/39°C）；
+    无线充电在 32/35/37/39/41/45°C 六档把电流降到 1000/800/600/450/300/50mA。dmesg 可见
+    `primary_limit_level=3` 等正在生效；`qti_glink_charger` 设备树 `mmi,thermal-mitigation` 对应
+    2A/1.5A/1A/800mA/500mA/300mA/100mA。
+  - arcfox 设备树 `qcom/cliffs-arcfox-charger-overlay.dtsi` 的 `mmi,mmi-temp-zones`：35–45°C 最高约 2A；
+    45–60°C 降至 814mA 且 4.2V 以上停止（`fcc_norm=0`）；`batt_temp >= 60°C` 进入 `ZONE_HOT` → `STEP_STOP`；
+    退出过热回差 2°C（<=58°C）。驱动实现见 `mmi_charger.c` 的 `mmi_get_temp_zone` / `mmi_find_*`。
+  - 结论：原厂保护独立于本模块。模块阈值更严格时先由模块停充；更宽松时原厂仍会在 45°C 先降流、
+    60°C 停充，模块不能绕过它（原厂皮肤温度限流还可能更早）。
+- **实现**：`TEMP_PROTECT` 默认 0；默认 `TEMP_STOP=40`、`TEMP_RESUME=35`（35–55 / 30–54，差值至少 2°C）。
+  连续 2 次 5 秒采样 >= 停充阈值才锁存停充；停充至少 60 秒且连续 2 次采样 <= 恢复阈值才解除；温度读取失败时
+  不新增停充、已锁存则保持。温度锁存优先于电量/旁路规则，仍只写 `force_charging_disable`；状态存
+  `/data/adb/arcfox-charge/temp_state`，`service.sh` 开机清除后重新采样。`state` 新增 `TEMP_PROTECT`、
+  `TEMP_STOP`、`TEMP_RESUME`、`TEMP_PROTECT_ACTIVE`、`DECISION_REASON`；WebUI 新增温度保护卡；CLI 新增
+  `temp on|off [停充温度 [恢复温度]]`。
+- **验证**：主机 `sh scripts/test-module.sh` 通过（默认关闭、启用、2 次采样触发/解除、最短停充、迟滞、
+  传感器缺失、旁路低电拦截、参数校验）。真机通过 `ksud module install` 安装后热更新 active 并重启 daemon
+  （v0.4.0，versionCode 400）：`state` 字段和 WebUI 温度保护卡正常显示，`temp on/off 40 35` 切换成功；最终配置
+  `PAUSE=60/58`、`BYPASS=0`、`TEMP_PROTECT=0/40/35`，`FORCE_APPLIED=1` 保持。**未实际加热到 40°C
+  验证真实停充/恢复**。探针临时文件（`/data/local/tmp` 下模块副本、安装 zip、README、UI dump）已清理。
+
+### 7.6 v0.5.0：维护性充满（自动校准，2026-12-28）
+
+- **需求**：长期 `PAUSE=60/58` 浅循环时电量计可能缓慢漂移；为保持“刷入即忘”，把定期到 100% 做成模块自动行为，
+  不要求用户记时间。
+- **默认策略**：`CALIBRATE_DAYS=30`（`off` 或 1–365），状态文件 `/data/adb/arcfox-charge/calibration_state`
+  （`LAST_FULL_TS`/`HOLD_SINCE`/`START_LOGGED`）。首次运行以当前时间为基准；普通充电到 100% 也刷新计时
+  （最多每小时写一次）；距上次到 100% 超过周期且非旁路、设置了 PAUSE 上限时，维护性充满期间 `capacity_force`
+  返回允许充电，到 100% 后保持 1200 秒（或拔电）再记录完成并恢复上限；温度保护仍优先。
+- **边界（按用户确认）**：旁路（`BYPASS=1`）期间不执行，到期状态保留到关闭旁路后；完成后若仍插电，恢复上限后
+  由外部供电停在 100% 直到拔电，不主动放电；不写 `upper_limit`，原厂 `upper_limit` 为 1–99 时只设置
+  `CALIBRATION_BLOCKED=1` 并在 `status`/WebUI 提示。
+- **接口**：`calibrate on|off [天数]`；`state` 新增 `CALIBRATE_DAYS`、`LAST_FULL_TS`、`LAST_FULL_AGE_DAYS`、
+  `CALIBRATION_DUE`、`CALIBRATION_ACTIVE`、`CALIBRATION_HOLD`、`CALIBRATION_BLOCKED`，维护期间
+  `DECISION_REASON=calibration`；WebUI 新增“维护性充满”卡；README 已更新。
+- **验证**：主机 fake sysfs 测试全部通过（测试用 `ARCFOX_CHARGE_NOW` 注入时间，覆盖到期、收尾、拔电完成、旁路跳过、
+  无上限、原厂上限提示、CLI 校验等）。用户已安装到真机：active v0.5.0、daemon 运行、WebUI 新卡与 `state` 新字段正常；
+  2026-12-28 加速验证把 `calibration_state` 的 `LAST_FULL_TS` 临时改为 31 天前并 `apply`，确认
+  `CALIBRATION_DUE/ACTIVE=1`、`FORCE_APPLIED=0`、`DECISION_REASON=calibration`，59% 时无线充电继续越过 60%；
+  随后恢复原 `calibration_state` 与停充状态，最终 60%、`FORCE_APPLIED=1`、`DECISION_REASON=capacity`，
+  配置保持 `PAUSE=60/58`、`BYPASS=0`、`TEMP_PROTECT=1`。未等待真实 30 天、也未走完到 100% 的 20 分钟收尾，
+  这两段仍由主机测试覆盖。安装包 `dist/arcfox-charge-v0.5.0.zip`。
 
 ## 8. 参考来源
 

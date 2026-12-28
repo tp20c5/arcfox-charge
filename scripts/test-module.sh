@@ -77,6 +77,10 @@ renego_needed() {
   MODDIR="$ROOT" "$SH" -c '. "$MODDIR/bin/lib.sh"; input_renegotiation_needed'
 }
 
+low_renego() {
+  MODDIR="$ROOT" "$SH" -c '. "$MODDIR/bin/lib.sh"; input_low_power_discharge'
+}
+
 # 语法检查
 for f in \
   "$ROOT/bin/lib.sh" \
@@ -104,7 +108,28 @@ grep -q 'id="limitMessage"' "$ROOT/webroot/index.html" || fail "WebUI 缺少上�
 grep -q 'id="bypassMessage"' "$ROOT/webroot/index.html" || fail "WebUI 缺少旁路卡反馈区"
 grep -q '.message:empty' "$ROOT/webroot/index.html" || fail "WebUI 空消息仍会占位"
 grep -q 'input_renegotiation_needed' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少输入异常检测"
+grep -q 'input_low_power_discharge' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少低功率放电检测"
+grep -q 'RENEGO_LOW_CONFIRM' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少低功率确认次数"
+grep -q 'RENEGO_LOW_WINDOW' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少低功率确认窗口"
+grep -q 'RENEGO_LOW_ATTEMPTS' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少低功率尝试上限"
 grep -q 'renegotiate_input' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少输入重协商"
+grep -q 'tempProtect' "$ROOT/webroot/index.html" || fail "WebUI 缺少温度保护开关"
+grep -q 'tempStop' "$ROOT/webroot/index.html" || fail "WebUI 缺少停充温度输入"
+grep -q 'tempResume' "$ROOT/webroot/index.html" || fail "WebUI 缺少恢复温度输入"
+grep -q 'id="tempMessage"' "$ROOT/webroot/index.html" || fail "WebUI 缺少温度卡反馈区"
+grep -q 'TEMP_PROTECT_ACTIVE' "$ROOT/webroot/index.html" || fail "WebUI 缺少温度保护状态"
+grep -q 'DECISION_REASON' "$ROOT/webroot/index.html" || fail "WebUI 缺少决策原因"
+grep -q 'temp_policy_step' "$ROOT/bin/lib.sh" || fail "lib 缺少温度策略步骤"
+grep -q 'TEMP_STATE' "$ROOT/service.sh" || fail "service.sh 未清理温度锁存"
+grep -q 'calibration_step' "$ROOT/bin/lib.sh" || fail "lib 缺少维护性充满步骤"
+grep -q 'calibration_state' "$ROOT/bin/lib.sh" || fail "lib 缺少校准状态文件"
+grep -q 'CALIBRATE_DAYS' "$ROOT/bin/arcfox-charged" || fail "daemon 配置日志缺少维护性充满"
+grep -q 'calibrateOn' "$ROOT/webroot/index.html" || fail "WebUI 缺少维护性充满开关"
+grep -q 'calibrateDays' "$ROOT/webroot/index.html" || fail "WebUI 缺少维护性充满间隔输入"
+grep -q 'applyCalibrate' "$ROOT/webroot/index.html" || fail "WebUI 缺少维护性充满保存逻辑"
+grep -q 'id="calibrateMessage"' "$ROOT/webroot/index.html" || fail "WebUI 缺少维护性充满反馈区"
+grep -q 'CALIBRATION_ACTIVE' "$ROOT/webroot/index.html" || fail "WebUI 缺少维护性充满状态"
+grep -q 'CALIBRATION_BLOCKED' "$ROOT/webroot/index.html" || fail "WebUI 缺少原厂上限拦截提示"
 
 # WebUI JavaScript 语法检查（有 node 时）
 if command -v node >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
@@ -152,6 +177,17 @@ assert_eq "$(state_value "$STATE" RESUME_CAPACITY)" "off" "缺省 RESUME=off"
 assert_eq "$(state_value "$STATE" BYPASS)" "0" "缺省 BYPASS=0"
 assert_eq "$(state_value "$STATE" BYPASS_MIN)" "20" "缺省 BYPASS_MIN=20"
 assert_eq "$(state_value "$STATE" BYPASS_MIN_ACTIVE)" "0" "缺省低电保护未触发"
+assert_eq "$(state_value "$STATE" TEMP_PROTECT)" "0" "缺省温度保护关闭"
+assert_eq "$(state_value "$STATE" TEMP_STOP)" "40" "缺省停充温度 40"
+assert_eq "$(state_value "$STATE" TEMP_RESUME)" "35" "缺省恢复温度 35"
+assert_eq "$(state_value "$STATE" TEMP_PROTECT_ACTIVE)" "0" "缺省温度保护未触发"
+assert_eq "$(state_value "$STATE" DECISION_REASON)" "none" "缺省决策原因 none"
+assert_eq "$(state_value "$STATE" CALIBRATE_DAYS)" "30" "缺省维护性充满周期 30 天"
+assert_eq "$(state_value "$STATE" LAST_FULL_TS)" "unknown" "未应用前无校准状态"
+assert_eq "$(state_value "$STATE" CALIBRATION_DUE)" "0" "缺省维护性充满未到期"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "0" "缺省维护性充满未执行"
+assert_eq "$(state_value "$STATE" CALIBRATION_HOLD)" "0" "缺省不在收尾"
+assert_eq "$(state_value "$STATE" CALIBRATION_BLOCKED)" "0" "缺省无原厂上限拦截"
 assert_contains "$STATE" "UPDATED_AT=" "state 刷新时间"
 assert_eq "$(state_value "$STATE" BATTERY_VOLTAGE)" "4500000" "state 电池电压"
 assert_eq "$(state_value "$STATE" USB_CURRENT)" "0" "state USB 电流"
@@ -165,6 +201,9 @@ assert_eq "$(cfg_value PAUSE_CAPACITY)" "80" "PAUSE 保存"
 assert_eq "$(cfg_value RESUME_CAPACITY)" "78" "RESUME 默认 78"
 assert_eq "$(cfg_value BYPASS)" "0" "BYPASS 保持"
 assert_eq "$(cfg_value BYPASS_MIN)" "20" "BYPASS_MIN 默认保存"
+assert_eq "$(cfg_value TEMP_PROTECT)" "0" "TEMP_PROTECT 默认保存为关闭"
+assert_eq "$(cfg_value TEMP_STOP)" "40" "TEMP_STOP 默认保存 40"
+assert_eq "$(cfg_value TEMP_RESUME)" "35" "TEMP_RESUME 默认保存 35"
 assert_eq "$(cat "$FCD")" "0" "低于上限应允许充电"
 assert_eq "$(cat "$UPPER")" "-1" "不应修改 upper_limit"
 assert_contains "$OUT" "已设置充电上限" "设置输出"
@@ -274,12 +313,18 @@ echo -150000 > "$BATT/current_now"
 if ! renego_needed; then fail "输入在线但电流 0 且电池放电时应请求重协商"; fi
 echo 72000 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
 if renego_needed; then fail "输入已有电流时不应请求重协商"; fi
-echo 0 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+if ! low_renego; then fail "输入 72mA 且电池放电时应满足低功率放电检测"; fi
+echo 250000 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+if low_renego; then fail "输入 250mA 时不应判为低功率放电"; fi
+echo 72000 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
 echo 0 > "$BATT/current_now"
+if low_renego; then fail "电池未放电时不应判为低功率放电"; fi
 if renego_needed; then fail "电池未放电时不应请求重协商"; fi
 echo -150000 > "$BATT/current_now"
+if renego_needed; then fail "输入 72mA 时不应命中旧即时条件"; fi
 echo 1 > "$FCS"
 if renego_needed; then fail "force_charger_suspend=1 时不应触发重协商"; fi
+if low_renego; then fail "force_charger_suspend=1 时不应触发低功率检测"; fi
 echo 0 > "$FCS"
 echo 1 > "$SYSROOT/sys/class/power_supply/usb/online"
 echo 90000 > "$SYSROOT/sys/class/power_supply/usb/current_now"
@@ -287,6 +332,7 @@ echo 0 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
 if renego_needed; then fail "在线 USB 有电流时不应请求重协商"; fi
 run_ok bypass off
 if renego_needed; then fail "允许充电状态不应请求重协商"; fi
+if low_renego; then fail "允许充电状态不应触发低功率放电检测"; fi
 # 还原 fixture
 echo 0 > "$SYSROOT/sys/class/power_supply/usb/online"
 echo 0 > "$SYSROOT/sys/class/power_supply/usb/current_now"
@@ -362,6 +408,136 @@ assert_contains "$OUT" "PAUSE_CAPACITY=" "status 配置行"
 assert_contains "$OUT" "Moto 原生上限: upper_limit=" "status 原生上限行"
 assert_contains "$OUT" "旁路开关: force_charging_disable" "status 旁路行"
 
+# 13b. 温度保护：默认关闭、手动启用、迟滞/最短停充/防抖、传感器缺失与旁路低电优先级
+echo 450 > "$BATT/temp"
+run_ok apply
+run_ok apply
+assert_eq "$(cat "$FCD")" "0" "温度保护关闭时高温不应停充"
+run_ok state
+assert_eq "$(state_value "$OUT" DECISION)" "allow" "关闭时高温仍按电量策略允许充电"
+
+run_ok temp on 40 35
+assert_eq "$(cfg_value TEMP_PROTECT)" "1" "TEMP_PROTECT 保存为启用"
+assert_eq "$(cfg_value TEMP_STOP)" "40" "TEMP_STOP 保存 40"
+assert_eq "$(cfg_value TEMP_RESUME)" "35" "TEMP_RESUME 保存 35"
+assert_eq "$(cat "$FCD")" "0" "首次高温采样不应立即停充"
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "连续 2 次高温后应停充"
+run_ok state
+assert_eq "$(state_value "$OUT" TEMP_PROTECT_ACTIVE)" "1" "高温停充应置 TEMP_PROTECT_ACTIVE=1"
+assert_eq "$(state_value "$OUT" DECISION)" "stop" "高温时 DECISION=stop"
+assert_eq "$(state_value "$OUT" DECISION_REASON)" "temp" "高温决策原因 temp"
+
+set_cap 60
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "电量策略允许时温度保护仍应停充"
+
+echo 380 > "$BATT/temp"
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "未降到恢复温度不应解除温度停充"
+echo 340 > "$BATT/temp"
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "最短停充时间未到不应解除"
+sed -i 's/^STOP_SINCE=.*/STOP_SINCE=0/' "$DATA/temp_state"
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "恢复温度下第 1 次采样仍保持停充"
+run_ok apply
+assert_eq "$(cat "$FCD")" "0" "恢复温度下连续 2 次采样后应解除"
+run_ok state
+assert_eq "$(state_value "$OUT" TEMP_PROTECT_ACTIVE)" "0" "解除后 TEMP_PROTECT_ACTIVE=0"
+assert_eq "$(state_value "$OUT" DECISION)" "allow" "解除后按电量策略允许充电"
+assert_eq "$(state_value "$OUT" DECISION_REASON)" "none" "解除后决策原因 none"
+
+rm -f "$BATT/temp"
+run_ok apply
+assert_eq "$(cat "$FCD")" "0" "温度不可读时不新增停充"
+echo 450 > "$BATT/temp"
+run_ok apply
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "重新触发温度停充"
+rm -f "$BATT/temp"
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "温度不可读时已触发的停充保持"
+echo 340 > "$BATT/temp"
+sed -i 's/^STOP_SINCE=.*/STOP_SINCE=0/' "$DATA/temp_state"
+run_ok apply
+run_ok apply
+assert_eq "$(cat "$FCD")" "0" "传感器恢复后按恢复温度解除"
+
+set_cap 20
+run_ok bypass on
+assert_eq "$(cat "$FCD")" "0" "旁路低电保护应允许充电"
+echo 450 > "$BATT/temp"
+run_ok apply
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "温度保护应拦截旁路低电充电"
+run_ok state
+assert_eq "$(state_value "$OUT" BYPASS_MIN_ACTIVE)" "1" "低电保护仍标记为已触发"
+assert_eq "$(state_value "$OUT" DECISION_REASON)" "temp" "旁路低电被温度保护拦截时原因 temp"
+run_ok temp off 40 35
+assert_eq "$(cfg_value TEMP_PROTECT)" "0" "TEMP_PROTECT 保存为关闭"
+assert_eq "$(cat "$FCD")" "0" "关闭温度保护后恢复旁路低电允许充电"
+run_ok state
+assert_eq "$(state_value "$OUT" TEMP_PROTECT_ACTIVE)" "0" "关闭温度保护应清除锁定"
+assert_eq "$(state_value "$OUT" DECISION_REASON)" "bypass_min" "关闭后原因 bypass_min"
+run_ok bypass off
+set_cap 75
+run_ok apply
+assert_eq "$(cat "$FCD")" "0" "清理后回到正常允许充电"
+
+run_fail temp on 60 35
+assert_contains "$OUT" "错误" "停充温度过大"
+run_fail temp on 40 20
+assert_contains "$OUT" "错误" "恢复温度过小"
+run_fail temp on 40 39
+assert_contains "$OUT" "至少" "恢复温度与停充温度差值过小"
+run_fail temp on 40 35 99
+assert_contains "$OUT" "过多" "temp 参数过多"
+run_fail temp maybe
+assert_contains "$OUT" "错误" "temp 动作非法"
+run_ok temp on 44
+assert_eq "$(cfg_value TEMP_STOP)" "44" "只给停充温度时保存 44"
+assert_eq "$(cfg_value TEMP_RESUME)" "39" "只给停充温度时恢复默认低 5"
+run_ok temp off
+echo 250 > "$BATT/temp"
+
+# 13c. 停充低功率放电：连续确认后由 daemon 自动触发重协商
+run_ok temp off
+run_ok bypass off
+run_ok set 80 78
+set_cap 80
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "低输入测试前应处于停充"
+echo 0 > "$SYSROOT/sys/class/power_supply/usb/online"
+echo 1 > "$SYSROOT/sys/class/power_supply/wireless/online"
+echo 72000 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+echo 8990000 > "$SYSROOT/sys/class/power_supply/wireless/voltage_now"
+echo -150000 > "$BATT/current_now"
+echo 0 > "$FCS"
+rm -f "$DATA/renego_last"
+if ! low_renego; then fail "daemon 测试前低功率放电条件应成立"; fi
+export ARCFOX_CHARGE_POLL_SECONDS=1
+if ! "$SH" "$CLI" daemon start > "$TMP/out" 2>&1; then
+  cat "$TMP/out" >&2
+  fail "低功率测试 daemon start 失败"
+fi
+sleep 7
+run_ok daemon stop
+unset ARCFOX_CHARGE_POLL_SECONDS
+assert_eq "$(cat "$FCS")" "0" "重协商 2 秒后应恢复 force_charger_suspend=0"
+[ -s "$DATA/renego_last" ] || fail "低输入放电应触发重协商并记录时间"
+grep -qF "检测到停充输入异常（低输入且电池放电），已触发输入重协商" "$DATA/daemon.log" || fail "日志缺少低输入重协商记录"
+low_count=$(grep -cF "检测到停充输入异常（低输入且电池放电），已触发输入重协商" "$DATA/daemon.log" || true)
+assert_eq "$low_count" "1" "同一停充周期只应触发一次低输入重协商"
+grep -qF "低输入且电池放电持续存在，自动重协商未恢复；请重新放置充电器" "$DATA/daemon.log" || fail "重协商无效后应记录一次告警"
+warn_count=$(grep -cF "低输入且电池放电持续存在，自动重协商未恢复；请重新放置充电器" "$DATA/daemon.log" || true)
+assert_eq "$warn_count" "1" "重协商无效告警只应记录一次"
+# 还原 fixture
+echo 0 > "$SYSROOT/sys/class/power_supply/wireless/online"
+echo 0 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+echo -100000 > "$BATT/current_now"
+echo 0 > "$FCS"
+
 # 14. daemon start/status/stop
 run_ok daemon start
 run_ok daemon status
@@ -381,5 +557,175 @@ fi
 assert_eq "$(cat "$FCD")" "0" "uninstall 后应允许充电"
 [ ! -d "$DATA" ] || fail "uninstall 应删除数据目录"
 assert_eq "$(cat "$UPPER")" "55" "uninstall 不应修改 upper_limit"
+
+# 16. 维护性充满（自动校准）
+USB="$SYSROOT/sys/class/power_supply/usb"
+WLS="$SYSROOT/sys/class/power_supply/wireless"
+echo -1 > "$UPPER"
+echo -1 > "$LOWER"
+echo 0 > "$FCD"
+echo 0 > "$USB/online"
+echo 0 > "$WLS/online"
+echo 250 > "$BATT/temp"
+
+NOW=1800000000
+export ARCFOX_CHARGE_NOW="$NOW"
+set_cap 50
+run_ok set 60 58
+assert_eq "$(cfg_value CALIBRATE_DAYS)" "30" "维护性充满默认保存 30 天"
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" LAST_FULL_TS)" "1800000000" "首次应用记录充满计时基准"
+assert_eq "$(state_value "$STATE" LAST_FULL_AGE_DAYS)" "0" "初始充满计时天数为 0"
+assert_eq "$(state_value "$STATE" CALIBRATION_DUE)" "0" "初始化后未到期"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "0" "初始化后未执行"
+assert_eq "$(cat "$FCD")" "0" "50% 允许充电"
+
+# 普通充电到 100% 会刷新“上次充满”时间，不触发维护流程
+NOW=$((NOW + 5 * 86400)); export ARCFOX_CHARGE_NOW="$NOW"
+set_cap 100
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "非维护模式到 100% 应按上限停充"
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" LAST_FULL_TS)" "$NOW" "普通到 100% 刷新上次充满时间"
+assert_eq "$(state_value "$STATE" LAST_FULL_AGE_DAYS)" "0" "刷新后天数为 0"
+assert_eq "$(state_value "$STATE" CALIBRATION_DUE)" "0" "刷新后未到期"
+LAST_BEFORE=$(state_value "$STATE" LAST_FULL_TS)
+
+# 超过 30 天：忽略上限允许充电，决策原因标为 calibration
+NOW=$((NOW + 30 * 86400)); export ARCFOX_CHARGE_NOW="$NOW"
+set_cap 70
+run_ok apply
+assert_eq "$(cat "$FCD")" "0" "维护性充满到期后忽略上限允许充电"
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" CALIBRATION_DUE)" "1" "超过 30 天标记到期"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "1" "到期且非旁路时执行维护性充满"
+assert_eq "$(state_value "$STATE" CALIBRATION_HOLD)" "0" "未到 100% 时未进入收尾"
+assert_eq "$(state_value "$STATE" DECISION)" "allow" "维护性充满决策为允许充电"
+assert_eq "$(state_value "$STATE" DECISION_REASON)" "calibration" "维护性充满决策原因 calibration"
+
+# 到 100% 后保持收尾 20 分钟；期间不提前停充，也不更新计时
+echo 1 > "$USB/online"
+echo 100000 > "$USB/current_now"
+set_cap 100
+run_ok apply
+assert_eq "$(cat "$FCD")" "0" "达到 100% 收尾期间仍允许充电"
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" CALIBRATION_HOLD)" "1" "到 100% 后进入收尾"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "1" "收尾期间仍为维护状态"
+assert_eq "$(state_value "$STATE" LAST_FULL_TS)" "$LAST_BEFORE" "收尾完成前不更新充满时间"
+
+NOW=$((NOW + 1199)); export ARCFOX_CHARGE_NOW="$NOW"
+run_ok apply
+assert_eq "$(cat "$FCD")" "0" "收尾未满 20 分钟继续允许充电"
+run_ok state
+assert_eq "$(state_value "$OUT" CALIBRATION_HOLD)" "1" "收尾未满仍保持 HOLD=1"
+assert_eq "$(state_value "$OUT" LAST_FULL_TS)" "$LAST_BEFORE" "收尾未满不更新充满时间"
+
+NOW=$((NOW + 1)); export ARCFOX_CHARGE_NOW="$NOW"
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "收尾完成后恢复上限停充"
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" CALIBRATION_DUE)" "0" "完成后清除到期"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "0" "完成后退出维护状态"
+assert_eq "$(state_value "$STATE" CALIBRATION_HOLD)" "0" "完成后清除收尾状态"
+assert_eq "$(state_value "$STATE" LAST_FULL_TS)" "$NOW" "完成后记录充满时间"
+LAST_BEFORE=$(state_value "$STATE" LAST_FULL_TS)
+
+# 到 100% 时拔电（输入离线）也视为完成
+echo 0 > "$USB/online"
+NOW=$((NOW + 30 * 86400)); export ARCFOX_CHARGE_NOW="$NOW"
+set_cap 90
+run_ok apply
+assert_eq "$(cat "$FCD")" "0" "再次到期允许充电"
+run_ok state
+assert_eq "$(state_value "$OUT" CALIBRATION_ACTIVE)" "1" "再次到期执行维护性充满"
+assert_eq "$(state_value "$OUT" LAST_FULL_TS)" "$LAST_BEFORE" "未充满不更新时间"
+set_cap 100
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "拔电完成收尾后按上限停充"
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" CALIBRATION_DUE)" "0" "拔电完成清除到期"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "0" "拔电完成退出维护"
+assert_eq "$(state_value "$STATE" CALIBRATION_HOLD)" "0" "拔电完成清除收尾"
+assert_eq "$(state_value "$STATE" LAST_FULL_TS)" "$NOW" "拔电完成记录充满时间"
+
+# 旁路期间不执行，语义保持一致；关闭旁路后继续到期状态
+NOW=$((NOW + 30 * 86400)); export ARCFOX_CHARGE_NOW="$NOW"
+set_cap 80
+run_ok bypass on
+assert_eq "$(cat "$FCD")" "1" "旁路期间到期仍保持停充"
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" CALIBRATION_DUE)" "1" "旁路期间仍标记到期"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "0" "旁路期间不执行维护性充满"
+run_ok bypass off
+assert_eq "$(cat "$FCD")" "0" "关闭旁路后恢复维护性充满允许充电"
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "1" "关闭旁路后继续执行到期维护"
+assert_eq "$(state_value "$STATE" DECISION_REASON)" "calibration" "关闭旁路后原因 calibration"
+
+# 无充电上限时不需要维护性充满，但保留到期标记
+run_ok set off
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" PAUSE_CAPACITY)" "off" "关闭上限"
+assert_eq "$(state_value "$STATE" CALIBRATION_DUE)" "1" "无上限时仍标记到期"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "0" "无上限时不执行维护覆盖"
+assert_eq "$(cat "$FCD")" "0" "无上限时允许充电"
+run_ok set 60 58
+run_ok state
+assert_eq "$(state_value "$OUT" CALIBRATION_ACTIVE)" "1" "重新设置上限后继续到期维护"
+
+# 原厂 upper_limit 只提示，不修改
+echo 80 > "$UPPER"
+run_ok apply
+assert_eq "$(cat "$UPPER")" "80" "维护性充满不应修改 upper_limit"
+run_ok state
+assert_eq "$(state_value "$OUT" CALIBRATION_BLOCKED)" "1" "原厂上限设置时标记拦截提示"
+run_ok status
+assert_contains "$OUT" "维护性充满已到期，但 Moto 原厂 upper_limit=80" "status 提示维护性充满被原厂上限拦截"
+echo -1 > "$UPPER"
+run_ok state
+assert_eq "$(state_value "$OUT" CALIBRATION_BLOCKED)" "0" "upper_limit 恢复 -1 后清除拦截标记"
+
+# CLI calibrate 开关与校验
+run_ok calibrate off
+assert_eq "$(cfg_value CALIBRATE_DAYS)" "off" "calibrate off 保存 off"
+run_ok state
+STATE="$OUT"
+assert_eq "$(state_value "$STATE" CALIBRATE_DAYS)" "off" "state CALIBRATE_DAYS=off"
+assert_eq "$(state_value "$STATE" CALIBRATION_DUE)" "0" "关闭后不标记到期"
+assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "0" "关闭后不执行维护"
+run_ok calibrate on 45
+assert_eq "$(cfg_value CALIBRATE_DAYS)" "45" "calibrate on 45 保存 45"
+run_ok state
+assert_eq "$(state_value "$OUT" CALIBRATE_DAYS)" "45" "state 显示 45 天周期"
+assert_eq "$(state_value "$OUT" CALIBRATION_DUE)" "0" "45 天周期下 30 天未到期"
+run_ok calibrate on
+assert_eq "$(cfg_value CALIBRATE_DAYS)" "45" "calibrate on 无天数时沿用当前周期"
+run_fail calibrate on 0
+assert_contains "$OUT" "错误" "维护周期 0 非法"
+run_fail calibrate on 366
+assert_contains "$OUT" "错误" "维护周期超过 365 非法"
+run_fail calibrate on abc
+assert_contains "$OUT" "错误" "维护周期非数字非法"
+run_fail calibrate off 30
+assert_contains "$OUT" "错误" "关闭维护性充满时不能指定天数"
+run_fail calibrate
+assert_contains "$OUT" "错误" "calibrate 缺参数"
+run_fail calibrate maybe
+assert_contains "$OUT" "错误" "calibrate 动作非法"
+
+# 恢复缺省周期
+run_ok calibrate on 30
+assert_eq "$(cfg_value CALIBRATE_DAYS)" "30" "维护性充满周期恢复 30 天"
+unset ARCFOX_CHARGE_NOW
 
 echo "PASS: arcfox-charge 模块逻辑测试全部通过"

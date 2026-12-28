@@ -1,10 +1,10 @@
-# arcfox-charge — Razr 50 Ultra 充电上限与旁路供电模块
+# arcfox-charge — Razr 50 Ultra 充电上限、旁路、温度保护与维护性充满模块
 
 适用于 Motorola Razr 50 Ultra（`arcfox` / XT2451-4，Android 15，KernelSU）。
 
-![ArcFox 充电控制 WebUI 界面截图](docs/screenshots/Stitch_20261228_122809.png)
+![ArcFox 充电控制 WebUI 界面截图](docs/screenshots/Stitch_20261228_webui_v0.5.0.png)
 
-*从左到右：充电中、停充、充电上限与旁路/低电保护设置。*
+*左：状态与电流/功率；中：充电上限、旁路与温度保护；右：温度保护收尾、维护性充满与原始状态。*
 
 ## 功能
 
@@ -13,29 +13,42 @@
 - **旁路供电**：`BYPASS=1` 时无视上限，插电时始终停充、只使用外部供电。
 - **旁路低电保护**：默认 `BYPASS_MIN=20`。旁路开启时电量降到阈值以下临时允许充电，充到阈值 +2% 后恢复旁路，
   避免拔电后自然放电到关机、插电也不充。
-- **停充后自动输入重协商**：停充状态（PAUSE 或 BYPASS）下，若输入源在线、输入电流 <20mA 且电池放电 >=50mA，
-  daemon 会临时将 `force_charger_suspend` 置 1 约 2 秒再置 0，模拟一次重插让输入路径恢复；45 秒冷却。
-- **WebUI 配置页**：在 KernelSU Manager 的模块页中打开，可修改暂停/恢复电量、关闭上限、开关旁路、查看实时状态与电流/功率。
+- **温度保护（默认关闭）**：在 WebUI 或 CLI 手动启用。默认电池温度达到 40°C 停充、降到 35°C 恢复；
+  连续 2 次采样确认后停充，停充至少 60 秒，且连续 2 次采样降到恢复温度后才解除。温度保护优先于
+  PAUSE/BYPASS 规则，只复用同一个 `force_charging_disable` 停充投票，不修改原厂热管理。
+- **维护性充满（自动校准，默认开启）**：默认每 30 天（`CALIBRATE_DAYS=30`）未到 100% 时，下次插电临时忽略
+  PAUSE 上限充到 100% 并保持约 20 分钟（或拔电）后恢复原上限；旁路期间不执行；不修改 `upper_limit`。
+  普通充电到 100% 也会刷新计时。
+- **停充后自动输入重协商**：停充状态下，输入在线且电池放电 `>=50mA`，若输入电流 `<20mA`（立即）或
+  `<200mA` 且约 30 秒内累计 2 次采样满足，则执行 `force_charger_suspend` 1→0 约 2 秒（45 秒冷却）。
+  低功率状态每个停充周期最多尝试 1 次，仍无效则记录“请重新放置充电器”告警。
+- **WebUI 配置页**：在 KernelSU Manager 的模块页中打开，可修改暂停/恢复电量、关闭上限、开关旁路、
+  配置并启用/关闭温度保护与维护性充满、查看实时状态与电流/功率。
 - **电流/电压/功率展示**：“电流与功率”卡按“电流、电压、功率”顺序显示；电池侧使用系统合并值
   `battery/current_now`（正=充电、负=放电），输入侧只显示在线源（USB/无线）；电压与功率使用相同的次要样式，
   电压为对应测点实测值，功率按电流 × 电压估算并标注未扣转换损耗。
-- **刷新时间**：原始状态顶部显示设备端 `UPDATED_AT`（每 5 秒自动刷新），不再像固定值。
+- **刷新时间**：原始状态顶部显示设备端 `UPDATED_AT`（每 5 秒自动刷新）。
 - 只写 Moto 的 `/sys/class/power_supply/battery/device/force_charging_disable`，不依赖 ACC，
   不写 `wireless_boost_en`。
 
 ## 不做什么
 
 - **不修改** `qpnp_adaptive_charge` 的 `upper_limit` / `lower_limit`，也不修改系统设置。
+- **不修改** Moto 原生热管理与 thermal-engine 配置；温度保护只是额外的用户态停充层，不会让原厂限流/停充失效。
 - 正常情况下不写 `force_charging_enable`、`force_charger_suspend`、`wireless_boost_en`、`tx_mode`；
   仅在检测到停充后输入异常时临时用 `force_charger_suspend` 1→0 做输入重协商（2 秒后恢复 0）。
+- **不主动放电**：维护性充满完成后若仍插着电，恢复上限后会由外部供电保持在 100% 直到拔电；
+  不会像 Moto 原生 `upper_limit` 那样切断外部输入来放电。
+- **旁路期间不执行维护性充满**：旁路开启时保持插电始终停充、只使用外部供电。
 - 不写 SELinux 规则，不依赖 ACC，不需要刷内核。
 
 ## 安装
 
-1. 从本仓库的 Releases 页面下载 `arcfox-charge-v0.3.1.zip`；也可以执行
+1. 从本仓库 Releases 页面下载最新的 `arcfox-charge-v<version>.zip`（版本号见 `module.prop`），或执行
    `python3 scripts/build-module.py` 自行生成（产物在 `dist/`）。
 2. KernelSU Manager → 模块 → 安装，然后**重启**（WebUI 与 `service.sh` 需要重启后生效）。
-3. 安装后默认 `PAUSE_CAPACITY=off`、`RESUME_CAPACITY=off`、`BYPASS=0`，不会自动改变充电行为。
+3. 安装后默认 `PAUSE_CAPACITY=off`、`RESUME_CAPACITY=off`、`BYPASS=0`、`TEMP_PROTECT=0`、
+   `CALIBRATE_DAYS=30`，不会自动改变充电行为；关闭上限时维护性充满没有实际影响。
    重启后打开模块页的 WebUI，填入想要的上限（例如暂停 80 / 恢复 78）并应用。
 
 如果不重启就先用 CLI，可用完整路径启动守护进程：
@@ -50,16 +63,22 @@ KernelSU Manager → 模块 → ArcFox 充电控制 → 打开 WebUI。
 
 页面功能：
 
-- 显示电量、充电状态、USB/无线在线、电池温度、当前决策、停充记录。
+- 显示电量、充电状态、USB/无线在线、电池温度、当前决策及原因、停充记录。
 - “电流与功率”卡：电池侧（系统合并值）和输入侧（仅在线源）的电流、估算功率及充电/放电/静置方向；
 - “原始状态”顶部显示刷新时间（设备时间，每 5 秒自动刷新）。
 - 两个可编辑输入框：暂停充电电量（30–100）与恢复充电电量（15–暂停值-1）。
 - 预设按钮 60/70/80/85/90/100（只是快捷填入，仍可手工修改）。
 - “应用上限”“关闭上限”按钮。
 - “旁路供电”开关；开启后无视上限始终停充。
-- 操作结果提示显示在对应卡片内（充电上限 / 旁路供电），不再出现在“原始状态”卡。
+- 操作结果提示显示在对应卡片内（充电上限 / 旁路供电）。
 - “旁路低电保护阈值”输入框和“保存阈值”按钮，默认 20%。
-- 操作进行中按钮会禁用、按压有样式变化、对应卡片内立即显示“正在应用…”；页面每 5 秒刷新不再吞掉点击。
+- “温度保护”卡：启用/关闭开关、停充温度（35–55°C）、恢复温度（30–54°C，需比停充温度低至少 2°C）和“保存温度保护”按钮；
+  默认关闭、默认阈值 40°C / 35°C；启用后触发时页面和警告区会显示温度保护状态。
+- “维护性充满”卡：启用/关闭开关、间隔天数（1–365，默认 30）和“保存维护性充满”按钮；
+  显示每 N 天、上次到 100% 约几天前以及未到期/已到期/进行中/旁路暂不执行/无上限等状态。
+  若维护性充满已到期但 `UPPER_LIMIT` 为 1–99，页面会提示可能被原厂上限截断。
+
+- 操作进行中按钮会禁用、按压有样式变化、对应卡片内立即显示“正在应用…”。
 - 警告区会提示守护进程、`force_charging_enable/suspend` 以及 Moto 原生 `upper_limit` 的异常状态。
 
 WebUI 通过 KernelSU 的 `ksu.exec` 以 root 执行固定命令，页面参数为数字，不接受任意命令输入；
@@ -78,14 +97,21 @@ su -c arcfox-charge set off                # 关闭上限（只清本模块停�
 su -c arcfox-charge bypass on              # 旁路：停充、保留外部供电
 su -c arcfox-charge bypass off             # 按 PAUSE/RESUME 控制
 su -c arcfox-charge bypass-min 20          # 旁路低电保护阈值（5-50%）
+su -c arcfox-charge temp on                # 启用温度保护（使用当前阈值）
+su -c arcfox-charge temp off               # 关闭温度保护
+su -c arcfox-charge temp on 40 35          # 启用并设置 40°C 停充 / 35°C 恢复
+su -c arcfox-charge temp on 44             # 只给停充温度，恢复温度默认低 5°C（39°C）
+su -c arcfox-charge calibrate on           # 启用维护性充满（沿用当前周期，默认 30 天）
+su -c arcfox-charge calibrate on 45        # 每 45 天未到 100% 自动充满一次
+su -c arcfox-charge calibrate off          # 关闭维护性充满（自动校准）
 su -c arcfox-charge apply                  # 立即应用当前配置
 su -c arcfox-charge log 50                 # 最近 50 行守护日志
 su -c arcfox-charge daemon status          # 守护进程状态
 su -c arcfox-charge daemon restart         # 重启守护进程
 ```
 
-如果 `arcfox-charge` 不在 PATH（本次 KernelSU 32525 实测 `/system/bin` 覆盖层没有生效），把命令换成
-`/data/adb/modules/arcfox-charge/bin/arcfox-charge`，或在其前面加 `sh `。WebUI 使用的就是完整路径。
+如果 `arcfox-charge` 不在 PATH，把命令换成 `/data/adb/modules/arcfox-charge/bin/arcfox-charge`，
+或在其前面加 `sh `。WebUI 使用的就是完整路径。
 
 KernelSU 的模块“动作”按钮（`action.sh`）会**切换旁路模式**并打印状态。
 
@@ -98,6 +124,10 @@ PAUSE_CAPACITY=80
 RESUME_CAPACITY=78
 BYPASS=0
 BYPASS_MIN=20
+TEMP_PROTECT=0
+TEMP_STOP=40
+TEMP_RESUME=35
+CALIBRATE_DAYS=30
 ```
 
 - `PAUSE_CAPACITY`：`off` 或 `30`–`100`（达到即停充）。
@@ -113,9 +143,35 @@ BYPASS_MIN=20
   `dmesg` 中 `CDIS` 为准。
 - 重启后内核停充投票清零，`service.sh` 会启动守护进程并按当前配置重新应用；`PAUSE/RESUME/BYPASS`
   保存在数据目录中。
-- 兼容 v0.1 的 `LIMIT` 配置键：读到 `LIMIT=80` 会按 `PAUSE_CAPACITY=80 / RESUME_CAPACITY=78` 处理。
+- 旧配置中的 `LIMIT` 键仍会被读取，映射为 `PAUSE_CAPACITY` / `RESUME_CAPACITY`。
 - `BYPASS_MIN`：`5`–`50`，默认 `20`。仅 `BYPASS=1` 时生效：`capacity <= BYPASS_MIN` 时临时允许充电，
   `capacity >= BYPASS_MIN + 2` 后恢复旁路；`state` 中 `BYPASS_MIN_ACTIVE=1` 表示正在低电保护放宽。
+- `TEMP_PROTECT`：`0` / `1`，默认 `0`（关闭，需手动启用）。
+- `TEMP_STOP`：`35`–`55`（°C），默认 `40`，连续 2 次采样达到即停充。
+- `TEMP_RESUME`：`30`–`54`（°C），默认 `35`，必须比 `TEMP_STOP` 低至少 `2`°C；连续 2 次采样降到该值，
+  且停充已经持续至少 60 秒，才解除温度停充。
+- 温度保护的状态（锁存、连续采样计数、停充开始时间）保存在数据目录的 `temp_state`，重启时由 `service.sh` 清除并重新采样。
+- 温度保护优先于电量/旁路规则：因高温停充时，即使电量低于 PAUSE 或处于旁路低电保护，也保持停充；
+  降温解除后仍需满足原来的电量/旁路规则才会恢复充电。
+- 若读取不到 `battery/temp`（文件缺失、非数字或超出 -50.0–200.0°C）：未触发时不会新增停充；已经因高温触发停充时保持锁定。
+  `state` 中 `TEMP_PROTECT_ACTIVE=1` 表示当前因高温停充；`DECISION_REASON=temp|capacity|bypass|bypass_min|calibration|none` 表示当前决策原因。
+- `CALIBRATE_DAYS`：`off` 或 `1`–`365`（默认 `30`）。距上次到 100% 超过该天数后，非旁路且设置了 PAUSE 上限时，
+  维护性充满期间忽略上限（`capacity_force` 返回允许充电），到 100% 后保持约 20 分钟（`CAL_HOLD_SECONDS=1200`），
+  收尾完成或拔电后记录 `LAST_FULL_TS` 并恢复上限规则。`state` 中相关字段为
+  `CALIBRATE_DAYS`、`LAST_FULL_TS`、`LAST_FULL_AGE_DAYS`、`CALIBRATION_DUE`、`CALIBRATION_ACTIVE`、
+  `CALIBRATION_HOLD`、`CALIBRATION_BLOCKED`；维护期间的 `DECISION_REASON=calibration`。
+- 校准状态在 `/data/adb/arcfox-charge/calibration_state`（`LAST_FULL_TS`/`HOLD_SINCE`/`START_LOGGED`），
+  首次运行时以当前时间为计时起点（状态显示为“上次到 100%（或开始计时）”），重启不会清零；
+  普通充电到 100% 也会刷新计时（最多每小时写一次）。
+- 维护性充满期间温度保护仍优先；`CALIBRATION_BLOCKED=1` 仅表示原厂 `upper_limit` 可能截断（1–99），
+  模块不会修改它，需要拔插充电器或调整系统设置解除。
+
+## 与 Moto 原生热保护的关系
+
+- Moto thermal-engine 按皮肤温度从 `28°C` 起分档降低充电电流（无线更早），驱动温区约 `45°C` 把主充电降到
+  `814mA`、`60°C` 停充；`battery/temp` 单位为 `0.1°C`（例如 `290` = `29.0°C`）。
+- 原厂热保护由驱动和 thermal-engine 独立执行，本模块不能关闭或修改。模块温度保护按 `battery/temp` 判断，
+  默认 `40°C` 停充，比原厂 `45°C` 降流更早；两者测点不同，更宽松的模块阈值也不会绕过原厂保护。
 
 ## 与 Moto 自带“过充保护”的关系
 
@@ -126,52 +182,32 @@ BYPASS_MIN=20
 该上限。长时间旁路且希望始终保持外部供电时，请留意这个值；必要时在系统设置里关闭“过充保护”，
 或把本模块的暂停值设为其值或更低。
 
-## 验证情况（2026-12-26 ~ 2026-12-27）
+维护性充满到期时，若 `upper_limit` 为 1–99（例如原厂过充保护设为 80），模块无法在不写 `upper_limit` 的前提下
+充到 100%，此时只会设置 `CALIBRATION_BLOCKED=1` 并在 `status`/WebUI 提示，待充满状态保留；按 Moto 的说明
+拔插一次充电器通常会解除原厂限制。模块**不会**修改 `upper_limit`。
 
-- **USB，电量 100%**：`force_charging_disable=1` 时两路充电驱动 `CDIS=1, CSUS=0`，
-  `usb/online=1`，电池电流约 `-1 mA`；4 线程 CPU 负载下电池约 `-9 mA`，USB 输入电流从
-  `75 mA` 升到 `362 mA`；写 `0` 后恢复充电（约 `+890 mA`）。
-- **无线，电量 100%**：手机在无线充电板上，`wireless/online=1`。
-  模块关闭（`force=0`）时状态 `Charging`，电池电流 `+122`/`+171 mA`，`CDIS=0`；
-  设上限 80（`force=1`）后状态 `Not charging`，电池电流约 `-1~-4 mA`，`CDIS=1, CSUS=0`。
-  4 线程 CPU 负载下停充状态电池电流约 `-422 mA`、无线电流约 `822 mA`：15W 无线输入不足以完全覆盖
-  4 线程负载，电池会补充；这是输入功率限制，不是停充开关失效。短时（约 40 秒）电池温度 `15–16°C`。
-- **注意**：以上都是 100% 满电附近的测试；**从较低电量充到暂停值再停充的完整过程、长时间无线旁路发热、
-  低电量恢复阈值** 仍待验证。
-- 模块 v0.2.0 已安装并重启验证：`service.sh` 启动守护进程，WebUI 可读取状态并切换旁路；
-  v0.2.1 已热更新到真机 active 模块：`state` 的 `UPDATED_AT`/电压/输入电流字段已实测，WebUI 新卡与刷新时间
-  已写入（已打开的页面需关闭重开加载）。
-- 2026-12-27 在 96% 强制旁路 + 无线与 66% 强制旁路 + 无线下确认稳态；66% 充电中切换旁路复现过输入电流掉 0。
-  v0.3.1 的自动输入重协商已在 66% 无线场景验证，充电中切旁路后 +6s 触发、+8s 恢复输入，最终电池静置。
-  低电保护逻辑通过主机 fake sysfs 测试，真机未实际放到 20% 验证。
-- 当前测试机 KernelSU 32525 的 `/system/bin` 覆盖层没有出现 `/system/bin/arcfox-charge`，CLI 请用完整路径
-  （WebUI 使用完整路径，不受影响）。
+## 已知行为与说明
 
-## 输入路径过渡与自动重协商
-
-2026-12-27 在 66%、无线充电板上的受控测试发现：正常充电时（`bypass off`）电池约 `+1.3~1.5 A`，
-无线输入约 `780 mA / 8.94 V`；充电中切 `BYPASS=1` 后，`force=1`、`CDIS=1/CSUS=0`，但
-`wireless/online=1` 而 `wireless/current_now=0`，电池持续放电（约 `-80~-430 mA`）。
-`daemon.log` 期间没有反复重写 `force_charging_disable`，因此不是模块轮询，而是 Moto/QTI 充电链路
-在带载切换 `CHG_DISABLE` 时的输入路径过渡。
-
-v0.3.1 已加入自动检测：停充状态（PAUSE 或 BYPASS）、输入源在线、输入电流合计 <20mA、电池放电 >=50mA 时，
-daemon 在 5 秒轮询中检测到后用 `force_charger_suspend` 1→0 模拟一次重插（2 秒后恢复），45 秒内不重复触发。
-实测：切旁路后 +2s 输入掉 0、电池 -177mA，daemon 在 +6s 触发重协商，+8s 输入恢复到 72mA，
-+10s 电池电流约 +6mA；之后 65%、`Not charging`、无线输入 100mA、电池 0mA，配置恢复为 PAUSE 60/58、BYPASS=1。
-重协商过程中可能出现短暂 `FORCE_SUSPEND=1`，页面警告和 `state` 会如实显示；当前仍建议插电前先开启旁路，
-避免最初的 2~8 秒输入缺口。
+- **停充时电池电流会抖动**：`battery/current_now` 来自主电池（不含 `flip_battery`）。停充后无线输入若停在低功率
+  （约 72mA），不足以覆盖屏幕/系统瞬时负载，电池就会在充电与放电之间补差，读数因此在正负间秒级跳动；
+  主电池电流采样本身也带有噪声。WebUI 按单次 `I×V` 估算的电池侧功率会远大于输入侧并在充电/放电/静置间切换，
+  这不是模块反复停充；PAUSE/BYPASS/温度决策也不使用电池 `current_now`。重新放置充电器恢复无线链路后该现象消失。
 
 ## 限制
 
-- 目前是 CLI + KernelSU WebUI，没有常驻通知/Quick Settings Tile。
-- 没有加入震动反馈：当前 KernelSU Manager 未申请 `android.permission.VIBRATE`，WebView 的
-  `navigator.vibrate(5)` 会被系统忽略；用 root `cmd vibrator_manager` 虽然可用，但每次点击多一次 root shell
-  （实测命令本身约 70 ms 起），会加重延迟，因此采用按钮禁用/按压和文字状态作为视觉反馈。
+- 提供 CLI + KernelSU WebUI，没有常驻通知/Quick Settings Tile。
 - 若其他工具（包括旧 ACC）也写同一个 `force_charging_disable` 节点，可能互相覆盖；请先卸载/停用 ACC。
 - `force_charging_enable=1` 会覆盖本模块的停充投票；`force_charger_suspend=1` 会切断输入；`status`/WebUI 会警告。
 - 手机完全关机充电、或 KernelSU/模块未加载时，模块不参与控制。
-- 不适用于其它机型。
+- 温度保护只按 `battery/temp` 的电池温度做“停充/允许充”两档控制，不做渐进降流，也不读取皮肤或充电芯片温度；
+  默认关闭，启用后仍依赖守护进程每 5 秒轮询。
+- 维护性充满只做“上锚点”（到 100%），不做满放；收尾时间固定为到达 100% 后约 20 分钟，不读取充电电流判断
+  真实截止；完成后仍插着电不会主动放电回上限，电量会停在 100% 直到拔电。
+- **已知未解决问题（停充后无线低功率）**：停充后无线输入有时停在约 `72mA`，系统负载由电池补差，WebUI 电池电流/功率
+  会波动，电池可能在恢复值到暂停值之间小幅充放电。现有安全接口无法可靠恢复；拿起手机重新放置可恢复。
+  模块会检测并每个停充周期最多自动尝试 1 次重协商，无效后记录一次告警。该状态无安全风险，代价是少量浅充放循环
+  和无法真正旁路外部供电。
+- 当前仅在 Razr 50 Ultra（arcfox）上验证；其他同类 Moto 机型如果具备相同的 `force_charging_disable` 等接口，可自行测试，但兼容性未经验证（建议先只读确认节点存在，再决定是否启用）。
 
 ## 卸载
 
@@ -179,40 +215,17 @@ KernelSU 卸载模块时会执行 `uninstall.sh`：停止守护进程、写
 `force_charging_disable=0`、删除 `/data/adb/arcfox-charge`。不会修改
 `upper_limit`/`lower_limit`。
 
-## 仓库结构
-
-- 根目录：KernelSU 模块文件（`module.prop`、`service.sh`、`bin/`、`webroot/` 等），可直接被 KernelSU 安装。
-- `scripts/`：构建脚本与主机 fake sysfs 测试。
-- `docs/`：接口、内核源码分析、真机实测与设备改动记录，以及测试截图。
-
-`dist/` 是构建产物目录，已被 `.gitignore` 忽略；请把 zip 作为 GitHub Release 资产上传。
-
 ## 构建与测试
 
 ```sh
-python3 scripts/build-module.py   # 生成 dist/arcfox-charge-v0.3.1.zip
+python3 scripts/build-module.py   # 生成 dist/arcfox-charge-v<version>.zip（版本取自 module.prop）
 sh scripts/test-module.sh         # 主机上 fake sysfs 逻辑测试 + WebUI JS 语法检查
 ```
 
-构建脚本只打包模块自身文件，不会把 `docs/`、`scripts/`、`.git/` 放进安装包。
+## 参考
 
-## 参考与致谢
-
-- 技术报告（充电栈、接口语义、内核源码分析、真机验证与设备改动记录）：
-  [docs/charging-control-feasibility.md](docs/charging-control-feasibility.md)
-- 设备控制节点源码：Moto `mmi_charger` 的 `force_charging_disable`（voter `MMI_USER`）
-- ACC 的 pause/resume 逻辑：[VR-25/acc](https://github.com/VR-25/acc) 的 `pause_capacity` / `resume_capacity`
-- Razr 50 Ultra 用户使用 ACC 的踩坑记录：
-  [VR-25/acc issue #266](https://github.com/VR-25/acc/issues/266)
-- LineageOS 在 Moto 设备上采用 `force_charging_disable` 的提交：
-  [android_device_motorola_sm8550-common 67af23e](https://github.com/LineageOS/android_device_motorola_sm8550-common/commit/67af23e86bc303c0d1e9f34541a5def3035c947b)
-- arcfox 内核源码发布记录：
-  [MotorolaMobilityLLC/kernel-msm #646](https://github.com/MotorolaMobilityLLC/kernel-msm/issues/646)、
-  [#639](https://github.com/MotorolaMobilityLLC/kernel-msm/issues/639)
-
-## 许可证
-
-本仓库以 GPL-3.0-only 发布，完整的许可证文本见 [LICENSE](LICENSE)。
-`pause_capacity` / `resume_capacity` 的配置语义与命名参考了
-[VR-25/acc](https://github.com/VR-25/acc)（GPL-3.0）；`force_charging_disable` 的接口行为参考了
-Moto 内核源码与 LineageOS 的实现。
+- 真机可行性报告：`docs/charging-control-feasibility.md`
+- 设备控制节点源码：`mmi_charger` 的 `force_charging_disable`（voter `MMI_USER`）
+- ACC 的 pause/resume 逻辑：ACC `pause_capacity` / `resume_capacity`
+- arcfox 充电设备树（`mmi,mmi-temp-zones`、`mmi,thermal-mitigation`）：
+  <https://github.com/MotorolaMobilityLLC/kernel-devicetree/blob/MMI-W1UXS36H.72-45-4-1/qcom/cliffs-arcfox-charger-overlay.dtsi>
