@@ -44,6 +44,7 @@ renego_low_hits=0
 renego_low_miss=0
 low_renego_used=0
 low_renego_warned=0
+input_reconnected=0
 last_want=""
 poll_seconds=5
 if [ "$TEST_MODE" = 1 ] && [ -n "${ARCFOX_CHARGE_POLL_SECONDS:-}" ]; then
@@ -52,6 +53,13 @@ if [ "$TEST_MODE" = 1 ] && [ -n "${ARCFOX_CHARGE_POLL_SECONDS:-}" ]; then
     *)
       [ "$ARCFOX_CHARGE_POLL_SECONDS" -ge 1 ] 2>/dev/null && poll_seconds=$ARCFOX_CHARGE_POLL_SECONDS
       ;;
+  esac
+fi
+renego_settle_seconds=$RENEGO_SETTLE_SECONDS
+if [ "$TEST_MODE" = 1 ] && [ -n "${ARCFOX_CHARGE_SETTLE_SECONDS:-}" ]; then
+  case "$ARCFOX_CHARGE_SETTLE_SECONDS" in
+    ''|*[!0-9]*) ;;
+    *) renego_settle_seconds=$ARCFOX_CHARGE_SETTLE_SECONDS ;;
   esac
 fi
 
@@ -105,6 +113,27 @@ while :; do
   fi
   last_cap=$cap
 
+  # 输入离线后重新上线（例如停充时拿起手机再放回）视为一次新的插电机会：
+  # 重置本停充周期的低功率重协商次数，重新上线后再给一次自动尝试机会。
+  online_now=0
+  if input_online_any; then
+    online_now=1
+  fi
+  if [ "$want" = 1 ]; then
+    if [ "$online_now" = 0 ]; then
+      input_reconnected=1
+      low_renego_used=0
+      low_renego_warned=0
+      renego_low_hits=0
+      renego_low_miss=0
+    elif [ "$input_reconnected" = 1 ]; then
+      log "检测到输入重新连接，已重置停充低输入重协商次数"
+      input_reconnected=0
+    fi
+  else
+    input_reconnected=0
+  fi
+
   # 停充中若输入在线但输入电流接近 0、电池在放电，输入路径可能没接上；
   # 或者输入停在低功率（例如约 70mA）不随负载上升，电池持续补差。
   # 两种情况都用 force_charger_suspend 1→0 模拟一次重插。低功率状态的电池电流
@@ -130,8 +159,13 @@ while :; do
       low_ready=1
     fi
     if [ "$renego_low_hits" -ge "$RENEGO_LOW_CONFIRM" ] && [ "$low_renego_used" -ge "$RENEGO_LOW_ATTEMPTS" ] && [ "$low_renego_warned" = 0 ]; then
-      log "低输入且电池放电持续存在，自动重协商未恢复；请重新放置充电器"
-      low_renego_warned=1
+      warn_now=$(date +%s 2>/dev/null || echo 0)
+      warn_last=$(cat "$DATA_DIR/renego_last" 2>/dev/null)
+      case "$warn_last" in ''|*[!0-9]*) warn_last=0 ;; esac
+      if [ $((warn_now - warn_last)) -ge "$renego_settle_seconds" ]; then
+        log "低输入且电池放电持续存在，自动重协商未恢复；请重新放置充电器"
+        low_renego_warned=1
+      fi
     fi
     if [ "$urgent" = 1 ] || [ "$low_ready" = 1 ]; then
       now=$(date +%s 2>/dev/null || echo 0)

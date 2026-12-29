@@ -25,6 +25,7 @@ FCE="$BATT/device/force_charging_enable"
 FCS="$BATT/device/force_charger_suspend"
 USB="$SYS_ROOT/sys/class/power_supply/usb"
 WLS="$SYS_ROOT/sys/class/power_supply/wireless"
+WLS_LIMIT="$WLS/device/wls_input_current_limit"
 CHG="$SYS_ROOT/sys/class/power_supply/charger"
 
 MIN_PAUSE=30
@@ -42,7 +43,11 @@ RENEGO_LOW_WINDOW=6
 RENEGO_LOW_ATTEMPTS=1
 RENEGO_BATT_DISCHARGE_UA=50000
 RENEGO_COOLDOWN=45
+RENEGO_SETTLE_SECONDS=90
 RENEGO_DELAY=2
+WLIM_LOW=600
+WLIM_HIGH=800
+WLIM_HOLD_SECONDS=15
 MIN_TEMP_STOP=35
 MAX_TEMP_STOP=55
 MIN_TEMP_RESUME=30
@@ -807,14 +812,41 @@ input_low_power_discharge() {
 
 # 用 force_charger_suspend 1→0 模拟一次重插，让充电输入重新协商。
 # 原值必须为 0；2 秒后由独立子 shell 恢复 0，避免守护进程退出时长期挂起输入。
+# 恢复后同一子 shell 再短暂切换一次 wls_input_current_limit（仅 600/800）：
+# 停充低功率驻留时改变该限流可触发无线链路重新协商，随后恢复原值。
 renegotiate_input() {
-  local fcs
+  local fcs wlim_hold
   [ -e "$FCS" ] || return 1
   fcs=$(cat "$FCS" 2>/dev/null)
   [ "$fcs" = 0 ] || return 1
   echo 1 > "$FCS" 2>/dev/null || return 1
   log "输入重协商: force_charger_suspend=1"
-  ( sleep "$RENEGO_DELAY"; echo 0 > "$FCS" 2>/dev/null; log "输入重协商完成: force_charger_suspend=0" ) &
+  wlim_hold=$WLIM_HOLD_SECONDS
+  if [ "$TEST_MODE" = 1 ] && [ -n "${ARCFOX_CHARGE_WLIM_HOLD_SECONDS:-}" ]; then
+    case "$ARCFOX_CHARGE_WLIM_HOLD_SECONDS" in
+      ''|*[!0-9]*) ;;
+      *) wlim_hold=$ARCFOX_CHARGE_WLIM_HOLD_SECONDS ;;
+    esac
+  fi
+  (
+    sleep "$RENEGO_DELAY"
+    echo 0 > "$FCS" 2>/dev/null
+    log "输入重协商完成: force_charger_suspend=0"
+    if [ -e "$WLS_LIMIT" ] && [ -r "$WLS_LIMIT" ]; then
+      wlim_orig=$(cat "$WLS_LIMIT" 2>/dev/null)
+      case "$wlim_orig" in
+        "$WLIM_LOW") wlim_target=$WLIM_HIGH ;;
+        "$WLIM_HIGH") wlim_target=$WLIM_LOW ;;
+        *) wlim_target= ;;
+      esac
+      if [ -n "$wlim_target" ] && echo "$wlim_target" > "$WLS_LIMIT" 2>/dev/null; then
+        log "无线输入限流: $wlim_orig -> $wlim_target（约 ${wlim_hold} 秒后恢复）"
+        sleep "$wlim_hold"
+        echo "$wlim_orig" > "$WLS_LIMIT" 2>/dev/null
+        log "无线输入限流恢复: $wlim_orig"
+      fi
+    fi
+  ) &
   return 0
 }
 

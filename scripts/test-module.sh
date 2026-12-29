@@ -22,6 +22,8 @@ BATT="$SYSROOT/sys/class/power_supply/battery"
 FCD="$BATT/device/force_charging_disable"
 FCE="$BATT/device/force_charging_enable"
 FCS="$BATT/device/force_charger_suspend"
+WLS="$SYSROOT/sys/class/power_supply/wireless"
+WLIM="$WLS/device/wls_input_current_limit"
 UPPER="$SYSROOT/sys/module/qpnp_adaptive_charge/parameters/upper_limit"
 LOWER="$SYSROOT/sys/module/qpnp_adaptive_charge/parameters/lower_limit"
 
@@ -81,6 +83,10 @@ low_renego() {
   MODDIR="$ROOT" "$SH" -c '. "$MODDIR/bin/lib.sh"; input_low_power_discharge'
 }
 
+renegotiate() {
+  MODDIR="$ROOT" ARCFOX_CHARGE_WLIM_HOLD_SECONDS=1 "$SH" -c '. "$MODDIR/bin/lib.sh"; renegotiate_input; sleep 4'
+}
+
 # 语法检查
 for f in \
   "$ROOT/bin/lib.sh" \
@@ -113,6 +119,12 @@ grep -q 'RENEGO_LOW_CONFIRM' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少�
 grep -q 'RENEGO_LOW_WINDOW' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少低功率确认窗口"
 grep -q 'RENEGO_LOW_ATTEMPTS' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少低功率尝试上限"
 grep -q 'renegotiate_input' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少输入重协商"
+grep -q '检测到输入重新连接' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少输入重新连接重置"
+grep -q 'RENEGO_SETTLE_SECONDS' "$ROOT/bin/lib.sh" || fail "lib 缺少重协商告警观察窗口"
+grep -q 'WLS_LIMIT' "$ROOT/bin/lib.sh" || fail "lib 缺少无线输入限流节点"
+grep -q 'WLIM_LOW' "$ROOT/bin/lib.sh" || fail "lib 缺少无线限流切换常量"
+grep -q '无线输入限流' "$ROOT/bin/lib.sh" || fail "lib 缺少无线限流切换日志"
+grep -q 'ARCFOX_CHARGE_SETTLE_SECONDS' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少告警观察窗口测试覆盖"
 grep -q 'tempProtect' "$ROOT/webroot/index.html" || fail "WebUI 缺少温度保护开关"
 grep -q 'tempStop' "$ROOT/webroot/index.html" || fail "WebUI 缺少停充温度输入"
 grep -q 'tempResume' "$ROOT/webroot/index.html" || fail "WebUI 缺少恢复温度输入"
@@ -152,7 +164,8 @@ echo -1 > "$LOWER"
 echo 0 > "$SYSROOT/sys/module/qpnp_adaptive_charge/parameters/blocking"
 
 mkdir -p "$BATT/device" "$SYSROOT/sys/class/power_supply/usb" \
-  "$SYSROOT/sys/class/power_supply/wireless" "$SYSROOT/sys/class/power_supply/charger"
+  "$SYSROOT/sys/class/power_supply/wireless" "$SYSROOT/sys/class/power_supply/charger" \
+  "$SYSROOT/sys/class/power_supply/wireless/device"
 echo 0 > "$FCD"
 echo 0 > "$FCE"
 echo 0 > "$FCS"
@@ -166,6 +179,7 @@ echo 0 > "$SYSROOT/sys/class/power_supply/usb/current_now"
 echo -3000 > "$SYSROOT/sys/class/power_supply/usb/voltage_now"
 echo 0 > "$SYSROOT/sys/class/power_supply/wireless/online"
 echo 0 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+echo 800 > "$WLIM"
 echo -6000 > "$SYSROOT/sys/class/power_supply/wireless/voltage_now"
 echo 1 > "$SYSROOT/sys/class/power_supply/charger/online"
 
@@ -517,6 +531,8 @@ echo 0 > "$FCS"
 rm -f "$DATA/renego_last"
 if ! low_renego; then fail "daemon 测试前低功率放电条件应成立"; fi
 export ARCFOX_CHARGE_POLL_SECONDS=1
+export ARCFOX_CHARGE_SETTLE_SECONDS=1
+export ARCFOX_CHARGE_WLIM_HOLD_SECONDS=1
 if ! "$SH" "$CLI" daemon start > "$TMP/out" 2>&1; then
   cat "$TMP/out" >&2
   fail "低功率测试 daemon start 失败"
@@ -524,6 +540,8 @@ fi
 sleep 7
 run_ok daemon stop
 unset ARCFOX_CHARGE_POLL_SECONDS
+unset ARCFOX_CHARGE_SETTLE_SECONDS
+unset ARCFOX_CHARGE_WLIM_HOLD_SECONDS
 assert_eq "$(cat "$FCS")" "0" "重协商 2 秒后应恢复 force_charger_suspend=0"
 [ -s "$DATA/renego_last" ] || fail "低输入放电应触发重协商并记录时间"
 grep -qF "检测到停充输入异常（低输入且电池放电），已触发输入重协商" "$DATA/daemon.log" || fail "日志缺少低输入重协商记录"
@@ -537,6 +555,118 @@ echo 0 > "$SYSROOT/sys/class/power_supply/wireless/online"
 echo 0 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
 echo -100000 > "$BATT/current_now"
 echo 0 > "$FCS"
+
+# 13d. 停充周期已用尽重协商后，输入离线再上线应重置次数并可再次尝试
+run_ok set 80 78
+set_cap 80
+run_ok apply
+assert_eq "$(cat "$FCD")" "1" "重新连接测试前应处于停充"
+echo 0 > "$SYSROOT/sys/class/power_supply/usb/online"
+echo 1 > "$SYSROOT/sys/class/power_supply/wireless/online"
+echo 72000 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+echo 8990000 > "$SYSROOT/sys/class/power_supply/wireless/voltage_now"
+echo -150000 > "$BATT/current_now"
+echo 0 > "$FCS"
+rm -f "$DATA/renego_last" "$DATA/daemon.log"
+export ARCFOX_CHARGE_POLL_SECONDS=1
+export ARCFOX_CHARGE_SETTLE_SECONDS=1
+export ARCFOX_CHARGE_WLIM_HOLD_SECONDS=1
+if ! "$SH" "$CLI" daemon start > "$TMP/out" 2>&1; then
+  cat "$TMP/out" >&2
+  fail "重新连接测试 daemon start 失败"
+fi
+sleep 7
+low_before=$(grep -cF "检测到停充输入异常（低输入且电池放电），已触发输入重协商" "$DATA/daemon.log" || true)
+assert_eq "$low_before" "1" "重新连接前应已尝试一次低输入重协商"
+warn_before=$(grep -cF "低输入且电池放电持续存在，自动重协商未恢复；请重新放置充电器" "$DATA/daemon.log" || true)
+assert_eq "$warn_before" "1" "重新连接前应已告警一次"
+# 模拟拿起离线，再放回在线；清掉冷却时间戳以便测试尽快触发
+echo 0 > "$SYSROOT/sys/class/power_supply/wireless/online"
+echo 0 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+sleep 2
+rm -f "$DATA/renego_last"
+echo 1 > "$SYSROOT/sys/class/power_supply/wireless/online"
+echo 72000 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+echo -150000 > "$BATT/current_now"
+sleep 7
+run_ok daemon stop
+unset ARCFOX_CHARGE_POLL_SECONDS
+unset ARCFOX_CHARGE_SETTLE_SECONDS
+unset ARCFOX_CHARGE_WLIM_HOLD_SECONDS
+grep -qF "检测到输入重新连接，已重置停充低输入重协商次数" "$DATA/daemon.log" || fail "重新连接后应记录重置日志"
+low_count=$(grep -cF "检测到停充输入异常（低输入且电池放电），已触发输入重协商" "$DATA/daemon.log" || true)
+assert_eq "$low_count" "2" "输入重新上线后应再次尝试一次低输入重协商"
+warn_count=$(grep -cF "低输入且电池放电持续存在，自动重协商未恢复；请重新放置充电器" "$DATA/daemon.log" || true)
+assert_eq "$warn_count" "2" "再次尝试无效后应再次告警"
+# 还原 fixture
+echo 0 > "$SYSROOT/sys/class/power_supply/wireless/online"
+echo 0 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+echo -100000 > "$BATT/current_now"
+echo 0 > "$FCS"
+
+# 13e. 重协商后告警观察窗口：窗口内仍在恢复时不提前告警
+run_ok set 80 78
+set_cap 80
+run_ok apply
+echo 0 > "$SYSROOT/sys/class/power_supply/usb/online"
+echo 1 > "$SYSROOT/sys/class/power_supply/wireless/online"
+echo 72000 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+echo 8990000 > "$SYSROOT/sys/class/power_supply/wireless/voltage_now"
+echo -150000 > "$BATT/current_now"
+echo 0 > "$FCS"
+rm -f "$DATA/renego_last" "$DATA/daemon.log"
+export ARCFOX_CHARGE_POLL_SECONDS=1
+export ARCFOX_CHARGE_SETTLE_SECONDS=10
+export ARCFOX_CHARGE_WLIM_HOLD_SECONDS=1
+if ! "$SH" "$CLI" daemon start > "$TMP/out" 2>&1; then
+  cat "$TMP/out" >&2
+  fail "告警观察窗口测试 daemon start 失败"
+fi
+sleep 7
+run_ok daemon stop
+unset ARCFOX_CHARGE_POLL_SECONDS
+unset ARCFOX_CHARGE_SETTLE_SECONDS
+unset ARCFOX_CHARGE_WLIM_HOLD_SECONDS
+low_count=$(grep -cF "检测到停充输入异常（低输入且电池放电），已触发输入重协商" "$DATA/daemon.log" || true)
+assert_eq "$low_count" "1" "观察窗口测试应已触发一次低输入重协商"
+warn_count=$(grep -cF "低输入且电池放电持续存在，自动重协商未恢复；请重新放置充电器" "$DATA/daemon.log" || true)
+assert_eq "$warn_count" "0" "重协商后的观察窗口内不应提前告警"
+# 还原 fixture
+echo 0 > "$SYSROOT/sys/class/power_supply/wireless/online"
+echo 0 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
+echo -100000 > "$BATT/current_now"
+echo 0 > "$FCS"
+
+# 13f. 重协商同时切换 wlim：800->600->800、600->800->600、非 600/800 跳过、节点缺失跳过
+echo 0 > "$FCS"
+echo 800 > "$WLIM"
+rm -f "$DATA/daemon.log"
+renegotiate
+assert_eq "$(cat "$FCS")" "0" "重协商后 force_charger_suspend 应恢复 0"
+assert_eq "$(cat "$WLIM")" "800" "wlim 800 应恢复 800"
+grep -qF "无线输入限流: 800 -> 600" "$DATA/daemon.log" || fail "重协商应临时把 wlim 800 切到 600"
+grep -qF "无线输入限流恢复: 800" "$DATA/daemon.log" || fail "重协商应恢复 wlim 原值 800"
+echo 0 > "$FCS"
+echo 600 > "$WLIM"
+rm -f "$DATA/daemon.log"
+renegotiate
+assert_eq "$(cat "$FCS")" "0" "第二次重协商后 force_charger_suspend 应恢复 0"
+assert_eq "$(cat "$WLIM")" "600" "wlim 600 应恢复 600"
+grep -qF "无线输入限流: 600 -> 800" "$DATA/daemon.log" || fail "重协商应临时把 wlim 600 切到 800"
+grep -qF "无线输入限流恢复: 600" "$DATA/daemon.log" || fail "重协商应恢复 wlim 原值 600"
+echo 0 > "$FCS"
+echo 700 > "$WLIM"
+rm -f "$DATA/daemon.log"
+renegotiate
+assert_eq "$(cat "$WLIM")" "700" "非 600/800 不应改写 wlim"
+if grep -qF "无线输入限流" "$DATA/daemon.log"; then fail "非 600/800 不应记录 wlim 切换"; fi
+rm -f "$WLIM"
+echo 0 > "$FCS"
+rm -f "$DATA/daemon.log"
+renegotiate
+if [ -e "$WLIM" ]; then fail "节点缺失时不应创建 wlim 文件"; fi
+grep -qF "输入重协商完成" "$DATA/daemon.log" || fail "节点缺失时 fcs 重协商仍应完成"
+echo 800 > "$WLIM"
 
 # 14. daemon start/status/stop
 run_ok daemon start
