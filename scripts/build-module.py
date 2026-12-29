@@ -17,6 +17,7 @@ MODULE_ITEMS = (
     "action.sh",
     "bin",
     "customize.sh",
+    "hotinstall.sh",
     "module.prop",
     "service.sh",
     "system",

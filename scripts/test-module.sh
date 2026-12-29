@@ -96,6 +96,7 @@ for f in \
   "$ROOT/action.sh" \
   "$ROOT/uninstall.sh" \
   "$ROOT/customize.sh" \
+  "$ROOT/hotinstall.sh" \
   "$ROOT/system/bin/arcfox-charge"
 do
   "$SH" -n "$f" || fail "语法检查失败: $f"
@@ -122,7 +123,7 @@ grep -q 'renegotiate_input' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少输
 grep -q '检测到输入重新连接' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少输入重新连接重置"
 grep -q 'RENEGO_SETTLE_SECONDS' "$ROOT/bin/lib.sh" || fail "lib 缺少重协商告警观察窗口"
 grep -q 'WLS_LIMIT' "$ROOT/bin/lib.sh" || fail "lib 缺少无线输入限流节点"
-grep -q 'WLIM_LOW' "$ROOT/bin/lib.sh" || fail "lib 缺少无线限流切换常量"
+grep -q 'WLIM_1000' "$ROOT/bin/lib.sh" || fail "lib 缺少无线限流切换常量"
 grep -q '无线输入限流' "$ROOT/bin/lib.sh" || fail "lib 缺少无线限流切换日志"
 grep -q 'ARCFOX_CHARGE_SETTLE_SECONDS' "$ROOT/bin/arcfox-charged" || fail "daemon 缺少告警观察窗口测试覆盖"
 grep -q 'tempProtect' "$ROOT/webroot/index.html" || fail "WebUI 缺少温度保护开关"
@@ -142,6 +143,23 @@ grep -q 'applyCalibrate' "$ROOT/webroot/index.html" || fail "WebUI 缺少维护�
 grep -q 'id="calibrateMessage"' "$ROOT/webroot/index.html" || fail "WebUI 缺少维护性充满反馈区"
 grep -q 'CALIBRATION_ACTIVE' "$ROOT/webroot/index.html" || fail "WebUI 缺少维护性充满状态"
 grep -q 'CALIBRATION_BLOCKED' "$ROOT/webroot/index.html" || fail "WebUI 缺少原厂上限拦截提示"
+grep -qF "\$('pause').addEventListener('input', function () { dirty = true; });" "$ROOT/webroot/index.html" \
+  || fail "WebUI 暂停电量输入时不应自动重置恢复电量"
+grep -qF "\$('pause').addEventListener('change'" "$ROOT/webroot/index.html" \
+  || fail "WebUI 暂停电量应在编辑完成后自动调整恢复电量"
+grep -qF "\$('tempStop').addEventListener('input', function () { dirty = true; });" "$ROOT/webroot/index.html" \
+  || fail "WebUI 停充温度输入时不应自动重置恢复温度"
+grep -qF "\$('tempStop').addEventListener('change'" "$ROOT/webroot/index.html" \
+  || fail "WebUI 停充温度应在编辑完成后自动调整恢复温度"
+grep -q 'MODULE_VERSION' "$ROOT/bin/lib.sh" || fail "lib 缺少模块版本输出"
+grep -q 'pageVersion' "$ROOT/webroot/index.html" || fail "WebUI 缺少版本变化自动刷新"
+grep -q 'MODULE_HOT_INSTALL_REQUEST' "$ROOT/customize.sh" || fail "customize.sh 缺少官方热安装请求"
+grep -q 'MODULE_HOT_RUN_SCRIPT' "$ROOT/customize.sh" || fail "customize.sh 缺少热安装脚本声明"
+grep -q 'hotinstall.sh' "$ROOT/customize.sh" || fail "customize.sh 缺少热安装脚本入口"
+grep -q 'daemon_stop' "$ROOT/hotinstall.sh" || fail "hotinstall.sh 缺少停止旧守护进程"
+grep -q 'daemon_start' "$ROOT/hotinstall.sh" || fail "hotinstall.sh 缺少启动新守护进程"
+grep -q -- '--finish' "$ROOT/customize.sh" || fail "customize.sh 缺少清理待更新标记调用"
+grep -q -- '--finish' "$ROOT/hotinstall.sh" || fail "hotinstall.sh 缺少清理待更新标记入口"
 
 # WebUI JavaScript 语法检查（有 node 时）
 if command -v node >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
@@ -203,6 +221,7 @@ assert_eq "$(state_value "$STATE" CALIBRATION_ACTIVE)" "0" "缺省维护性充�
 assert_eq "$(state_value "$STATE" CALIBRATION_HOLD)" "0" "缺省不在收尾"
 assert_eq "$(state_value "$STATE" CALIBRATION_BLOCKED)" "0" "缺省无原厂上限拦截"
 assert_contains "$STATE" "UPDATED_AT=" "state 刷新时间"
+assert_contains "$STATE" "MODULE_VERSION=v" "state 模块版本"
 assert_eq "$(state_value "$STATE" BATTERY_VOLTAGE)" "4500000" "state 电池电压"
 assert_eq "$(state_value "$STATE" USB_CURRENT)" "0" "state USB 电流"
 assert_eq "$(state_value "$STATE" USB_VOLTAGE)" "-3000" "state USB 电压"
@@ -637,29 +656,31 @@ echo 0 > "$SYSROOT/sys/class/power_supply/wireless/current_now"
 echo -100000 > "$BATT/current_now"
 echo 0 > "$FCS"
 
-# 13f. 重协商同时切换 wlim：800->600->800、600->800->600、非 600/800 跳过、节点缺失跳过
+# 13f. 重协商同时下调 wlim：覆盖原厂全部档位，15 秒后恢复原值；最低档 50 和未知档位跳过
+for spec in "1000 800" "800 600" "600 450" "450 300" "420 300" "400 200" "300 50" "200 100" "100 50"; do
+  orig=${spec%% *}
+  target=${spec##* }
+  echo 0 > "$FCS"
+  echo "$orig" > "$WLIM"
+  rm -f "$DATA/daemon.log"
+  renegotiate
+  assert_eq "$(cat "$FCS")" "0" "重协商后 force_charger_suspend 应恢复 0"
+  assert_eq "$(cat "$WLIM")" "$orig" "wlim $orig 应恢复原值"
+  grep -qF "无线输入限流: $orig -> $target" "$DATA/daemon.log" || fail "重协商应临时把 wlim $orig 切到 $target"
+  grep -qF "无线输入限流恢复: $orig" "$DATA/daemon.log" || fail "重协商应恢复 wlim 原值 $orig"
+done
 echo 0 > "$FCS"
-echo 800 > "$WLIM"
+echo 50 > "$WLIM"
 rm -f "$DATA/daemon.log"
 renegotiate
-assert_eq "$(cat "$FCS")" "0" "重协商后 force_charger_suspend 应恢复 0"
-assert_eq "$(cat "$WLIM")" "800" "wlim 800 应恢复 800"
-grep -qF "无线输入限流: 800 -> 600" "$DATA/daemon.log" || fail "重协商应临时把 wlim 800 切到 600"
-grep -qF "无线输入限流恢复: 800" "$DATA/daemon.log" || fail "重协商应恢复 wlim 原值 800"
-echo 0 > "$FCS"
-echo 600 > "$WLIM"
-rm -f "$DATA/daemon.log"
-renegotiate
-assert_eq "$(cat "$FCS")" "0" "第二次重协商后 force_charger_suspend 应恢复 0"
-assert_eq "$(cat "$WLIM")" "600" "wlim 600 应恢复 600"
-grep -qF "无线输入限流: 600 -> 800" "$DATA/daemon.log" || fail "重协商应临时把 wlim 600 切到 800"
-grep -qF "无线输入限流恢复: 600" "$DATA/daemon.log" || fail "重协商应恢复 wlim 原值 600"
+assert_eq "$(cat "$WLIM")" "50" "最低档 50 不应改写 wlim"
+if grep -qF "无线输入限流" "$DATA/daemon.log"; then fail "最低档 50 不应记录 wlim 切换"; fi
 echo 0 > "$FCS"
 echo 700 > "$WLIM"
 rm -f "$DATA/daemon.log"
 renegotiate
-assert_eq "$(cat "$WLIM")" "700" "非 600/800 不应改写 wlim"
-if grep -qF "无线输入限流" "$DATA/daemon.log"; then fail "非 600/800 不应记录 wlim 切换"; fi
+assert_eq "$(cat "$WLIM")" "700" "非原厂档位不应改写 wlim"
+if grep -qF "无线输入限流" "$DATA/daemon.log"; then fail "非原厂档位不应记录 wlim 切换"; fi
 rm -f "$WLIM"
 echo 0 > "$FCS"
 rm -f "$DATA/daemon.log"
@@ -675,6 +696,93 @@ assert_contains "$OUT" "守护进程运行中" "daemon status"
 run_ok daemon stop
 run_ok daemon status
 assert_contains "$OUT" "守护进程未运行" "daemon stop 后状态"
+
+# 14b. hotinstall.sh 重启守护进程
+run_ok daemon start
+hot_old_pid=$(cat "$DATA/daemon.pid")
+if ! "$SH" "$ROOT/hotinstall.sh" > "$TMP/out" 2>&1; then
+  cat "$TMP/out" >&2
+  fail "hotinstall.sh 失败"
+fi
+OUT=$(cat "$TMP/out")
+assert_contains "$OUT" "热更新: 守护进程已重启" "hotinstall 输出"
+run_ok daemon status
+assert_contains "$OUT" "守护进程运行中" "hotinstall 后守护进程运行"
+hot_new_pid=$(cat "$DATA/daemon.pid")
+[ "$hot_new_pid" != "$hot_old_pid" ] || fail "hotinstall 应重启守护进程（PID 应变化）"
+run_ok daemon stop
+
+# 14c. customize.sh 热更新回退：无官方热安装且 system/ 未变化时同步新文件并运行 hotinstall
+HOT_TMP="$TMP/hot"
+HOT_ACTIVE="$HOT_TMP/modules/arcfox-charge"
+HOT_NEW="$HOT_TMP/update/arcfox-charge"
+HOT_MARK="$HOT_TMP/restarted"
+mkdir -p "$HOT_ACTIVE/bin" "$HOT_ACTIVE/webroot" "$HOT_ACTIVE/system/bin" \
+  "$HOT_NEW/bin" "$HOT_NEW/webroot" "$HOT_NEW/system/bin"
+echo old-cli > "$HOT_ACTIVE/bin/arcfox-charge"
+echo old-web > "$HOT_ACTIVE/webroot/index.html"
+echo wrapper > "$HOT_ACTIVE/system/bin/arcfox-charge"
+echo new-cli > "$HOT_NEW/bin/arcfox-charge"
+echo new-web > "$HOT_NEW/webroot/index.html"
+echo wrapper > "$HOT_NEW/system/bin/arcfox-charge"
+for HOT_ITEM in action.sh module.prop service.sh uninstall.sh; do
+  echo "new-$HOT_ITEM" > "$HOT_NEW/$HOT_ITEM"
+done
+printf '#!/system/bin/sh\necho restarted > "%s"\n' "$HOT_MARK" > "$HOT_NEW/hotinstall.sh"
+cp "$ROOT/customize.sh" "$HOT_NEW/customize.sh"
+HOT_OUT=$(MODPATH="$HOT_NEW" ARCFOX_CHARGE_ACTIVE_MODULE_DIR="$HOT_ACTIVE" "$SH" -c '
+  ui_print() { echo "$1"; }
+  set_perm() { :; }
+  set_perm_recursive() { :; }
+  unset KSU_HAS_HOT_INSTALL
+  . "$1/customize.sh"
+' sh "$HOT_NEW" 2>&1)
+assert_contains "$HOT_OUT" "热更新" "customize.sh 应走热更新回退"
+assert_eq "$(cat "$HOT_ACTIVE/bin/arcfox-charge")" "new-cli" "热更新应同步 bin"
+assert_eq "$(cat "$HOT_ACTIVE/webroot/index.html")" "new-web" "热更新应同步 webroot"
+assert_eq "$(cat "$HOT_ACTIVE/module.prop")" "new-module.prop" "热更新应同步 module.prop"
+[ -f "$HOT_MARK" ] || fail "热更新应运行 hotinstall.sh"
+
+# 14d. customize.sh 在支持官方热安装时导出请求；system/ 变化时不请求
+HOT2_OUT=$(MODPATH="$HOT_NEW" ARCFOX_CHARGE_ACTIVE_MODULE_DIR="$HOT_ACTIVE" KSU_HAS_HOT_INSTALL=true "$SH" -c '
+  ui_print() { echo "$1"; }
+  set_perm() { :; }
+  set_perm_recursive() { :; }
+  . "$1/customize.sh"
+  echo "REQ=$MODULE_HOT_INSTALL_REQUEST"
+  echo "RUN=$MODULE_HOT_RUN_SCRIPT"
+' sh "$HOT_NEW" 2>&1)
+assert_contains "$HOT2_OUT" "REQ=true" "应请求官方热安装"
+assert_contains "$HOT2_OUT" "RUN=hotinstall.sh" "应声明热安装脚本"
+HOT_BAD="$HOT_TMP/update-bad/arcfox-charge"
+mkdir -p "$HOT_TMP/update-bad"
+cp -a "$HOT_NEW" "$HOT_BAD"
+echo changed > "$HOT_BAD/system/bin/arcfox-charge"
+HOT3_OUT=$(MODPATH="$HOT_BAD" ARCFOX_CHARGE_ACTIVE_MODULE_DIR="$HOT_ACTIVE" KSU_HAS_HOT_INSTALL=true "$SH" -c '
+  ui_print() { echo "$1"; }
+  set_perm() { :; }
+  set_perm_recursive() { :; }
+  . "$1/customize.sh"
+  echo "REQ=$MODULE_HOT_INSTALL_REQUEST"
+' sh "$HOT_BAD" 2>&1)
+assert_contains "$HOT3_OUT" "system/ 有变化" "system 变化时应提示重启"
+if printf '%s' "$HOT3_OUT" | grep -q 'REQ=true'; then
+  fail "system 变化时不应请求官方热安装"
+fi
+
+# 14e. hotinstall.sh --finish 清理待更新标记和 modules_update 副本
+FINISH_TMP="$TMP/finish"
+FINISH_ACTIVE="$FINISH_TMP/modules/arcfox-charge"
+FINISH_UPDATE="$FINISH_TMP/modules_update/arcfox-charge"
+mkdir -p "$FINISH_ACTIVE" "$FINISH_UPDATE"
+: > "$FINISH_ACTIVE/update"
+echo x > "$FINISH_UPDATE/module.prop"
+if ! "$SH" "$ROOT/hotinstall.sh" --finish 999999 "$FINISH_ACTIVE" "$FINISH_UPDATE" > "$TMP/out" 2>&1; then
+  cat "$TMP/out" >&2
+  fail "hotinstall.sh --finish 失败"
+fi
+[ ! -e "$FINISH_ACTIVE/update" ] || fail "--finish 应清除 update 标记"
+[ ! -d "$FINISH_UPDATE" ] || fail "--finish 应删除 modules_update 副本"
 
 # 15. uninstall 清理：清停充投票、删数据目录、不碰原生上限
 set_cap 80

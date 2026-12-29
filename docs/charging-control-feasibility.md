@@ -313,7 +313,7 @@ echo 0 > /sys/class/power_supply/battery/device/force_charging_disable  # 恢复
 
 ### 5.1 模块 v0.2 的实际实现选择（2026-12-26 补充）
 
-模块源码在仓库根目录（使用说明见 `README.md`）。它**没有**使用 `upper_limit`，而是：
+模块源码在 `arcfox-charge/`（使用说明见 `arcfox-charge/README.md`）。它**没有**使用 `upper_limit`，而是：
 
 - 只写 `/sys/class/power_supply/battery/device/force_charging_disable`；
 - 每 5 秒读一次 `/sys/class/power_supply/battery/capacity`，阈值逻辑借鉴 ACC 的
@@ -553,7 +553,7 @@ dmesg: [C:sc7603]: ... CDIS=0, CSUS=0 ... / [C:qti_glink_charger]: ... CDIS=0, C
   `CALIBRATION_BLOCKED=1` 并在 `status`/WebUI 提示。
 - **接口**：`calibrate on|off [天数]`；`state` 新增 `CALIBRATE_DAYS`、`LAST_FULL_TS`、`LAST_FULL_AGE_DAYS`、
   `CALIBRATION_DUE`、`CALIBRATION_ACTIVE`、`CALIBRATION_HOLD`、`CALIBRATION_BLOCKED`，维护期间
-  `DECISION_REASON=calibration`；WebUI 新增“维护性充满”卡；README 已更新。
+  `DECISION_REASON=calibration`；WebUI 新增“维护性充满”卡；README/AGENTS 已更新。
 - **验证**：主机 fake sysfs 测试全部通过（测试用 `ARCFOX_CHARGE_NOW` 注入时间，覆盖到期、收尾、拔电完成、旁路跳过、
   无上限、原厂上限提示、CLI 校验等）。用户已安装到真机：active v0.5.0、daemon 运行、WebUI 新卡与 `state` 新字段正常；
   2026-12-28 加速验证把 `calibration_state` 的 `LAST_FULL_TS` 临时改为 31 天前并 `apply`，确认
@@ -573,6 +573,13 @@ dmesg: [C:sc7603]: ... CDIS=0, CSUS=0 ... / [C:qti_glink_charger]: ... CDIS=0, C
 - **抖动是否解决**：持续 72mA 低功率驻留造成的“停充后电池电流抖动”已由 v0.5.4 自动恢复解决；恢复后无线输入随负载变化、电池回到约 0。单次 `battery/current_now` 采样噪声仍可能让 WebUI 的瞬时充电/放电/静置标签跳动，这是显示/采样噪声，不是低功率驻留复发。用户随后手动设 69/66 验证（13:40:50 停充）：13:40:59 首次重协商把 `wlim` 800→600（13:41:16 恢复 800），13:41:49 第二次低功率重协商再次 800→600（13:42:07 恢复 800）；之后输入约 147mA、电池 0，无“未恢复”告警。单次停充可能需要 1–2 次重协商。
 - **已知限制**：真机只验证了 800→600 方向；600→800 方向由主机测试覆盖，尚未真机复现；`wls_input_current_limit` 是 Moto 机型节点，其他机型缺失时自动跳过；输入重新放置后仍可能需要约 1 分钟才恢复，90 秒告警窗口保留作兜底。
 - **最终现场（自动验证结束时）**：`PAUSE=61/59`、`BYPASS=0`、`TEMP_PROTECT=1/40/35`、`CALIBRATE_DAYS=30`，电量 67%、`FORCE_APPLIED=1`、`FORCE_SUSPEND=0`、`wlim=800`，active v0.5.4、daemon 运行；`stay_on_while_plugged_in=0`、`screen_off_timeout=30000`；临时跟踪脚本/日志/备份已删除；安装包 `dist/arcfox-charge-v0.5.4.zip`。用户随后手动设 `69/66` 验证：13:40:50 停充，13:40:59 与 13:41:49 两次自动重协商（均 `wlim` 800→600 后恢复 800），之后输入约 147mA、电池 0、无告警；当前设备配置 `69/66`、电量 69%。
+
+### 7.8 v0.5.7：72mA 低功率驻留的全档位修复（2026-12-29）
+
+- **根因**：旧逻辑只识别 `wls_input_current_limit` 的 600/800。真机停充时 `wlim=1000`、皮肤约 `26.5°C`；原厂无线限流在低于 `32°C` 时就是 `1000mA`。日志 20:46:08、20:46:59 两次重协商均无“无线输入限流”记录，20:48:31 记录未恢复，而本停充周期的尝试次数已用完，72mA 因此持续。
+- **真机验证**：21:10:42 `wlim=1000`、输入 `72mA`、电池约 `-35mA`；21:10:43 临时写 `800`，1 秒后输入升至 `519mA`，随后在 `44–519mA` 随负载变化，电池约 `0mA`。21:11:01 恢复 `1000` 并独立核验；随后 30 秒输入保持 `41–172mA`、电池约 `±3mA`。
+- **全档位覆盖**：审计全部 7 份 `thermal-engine-arcfox*.conf` 的 `[MON-wireless-charge]`：常规/相机/游戏/GB/性能为 `1000/800/600/450/300/50`，CLI 含 `420`，TMO 为 `1000/800/600/400/200/100`。`renegotiate_input()` 最终按 `1000→800`、`800→600`、`600→450`、`450/420→300`、`400→200`、`300→50`、`200→100`、`100→50` 下调一档，约 15 秒后恢复原值；最低档 `50` 无更低档可切，与未知值一并跳过，不向上切换以免覆盖高温热保护。初版遗漏的 TMO `400/200/100` 已在同一 v0.5.7 补齐。主机 fake sysfs 测试覆盖全部档位、最低档 50、未知值 700 和节点缺失；真机验证 `1000→800`、`800→600`，其余档位由主机测试覆盖。
+- **自动路径与交付状态**：21:25:44 用户将配置改为 `70/68` 后电量到 70% 停充；21:25:53 daemon 自动触发重协商并记录 `1000→800`，21:26:11 恢复 `1000`，未出现“未恢复”告警。补齐 TMO 档位后已重建同版本 `dist/arcfox-charge-v0.5.7.zip` 并再次热安装，21:37 核验 active v0.5.7、单 daemon、`wlim=1000`、配置仍为 `70/68`。`sh scripts/test-module.sh` 通过；临时 `wlim` 修改已恢复，`/data/local/tmp` 临时包已删除。
 
 ## 8. 参考来源
 
@@ -599,7 +606,7 @@ dmesg: [C:sc7603]: ... CDIS=0, CSUS=0 ... / [C:qti_glink_charger]: ... CDIS=0, C
   https://xdaforums.com/t/make-your-phone-use-ac-power-instead-of-battery-to-prolong-its-life.4566013/
 - arcfox 移植项目（反向无线充电 `tx_mode` 说明）：
   https://github.com/drabikp/arcfox-port
-- 模块使用说明：`../README.md`
+- 模块使用说明：`../arcfox-charge/README.md`
 - Moto 官方“过充保护”说明：
   https://help.motorola.com/hc/5512/16/global/en-us/T2101254315.html
 

@@ -264,6 +264,7 @@
   var loadSeq = 0;
   var dirty = false;
   var lastState = {};
+  var pageVersion = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -547,7 +548,17 @@
     var seq = ++loadSeq;
     var r = await runCli('state');
     if (seq !== loadSeq) return;
-    render(parseKV(r), !!updateInputs);
+    var state = parseKV(r);
+    var moduleVersion = state.MODULE_VERSION || '';
+    if (!pageVersion) {
+      pageVersion = moduleVersion;
+    } else if (moduleVersion && moduleVersion !== pageVersion) {
+      // 模块被热更新：页面内容已过期，重新加载 KernelSU 提供的新 WebUI。
+      pageVersion = moduleVersion;
+      window.location.reload();
+      return;
+    }
+    render(state, !!updateInputs);
   }
 
   async function refresh(updateInputs) {
@@ -669,11 +680,14 @@
   $('applyCalibrate').addEventListener('click', applyCalibrate);
   $('calibrateOn').addEventListener('change', function () { dirty = true; });
   $('calibrateDays').addEventListener('input', function () { dirty = true; });
-  $('tempStop').addEventListener('input', function () {
-    dirty = true;
+  $('tempStop').addEventListener('input', function () { dirty = true; });
+  // 编辑结束（失焦/回车）后若停充温度合法且与恢复温度冲突，才自动调整恢复温度，
+  // 避免删掉个位时（如 40→4）把恢复温度误重置。
+  $('tempStop').addEventListener('change', function () {
     var stop = parseInt($('tempStop').value, 10);
     var resume = parseInt($('tempResume').value, 10);
-    if (!isNaN(stop) && (isNaN(resume) || resume >= stop || stop - resume < 2)) {
+    if (!isNaN(stop) && stop >= 35 && stop <= 55 &&
+        (isNaN(resume) || resume >= stop || stop - resume < 2)) {
       $('tempResume').value = Math.max(30, stop - 5);
     }
   });
@@ -683,11 +697,13 @@
     btn.addEventListener('click', function () { applyPreset(parseInt(btn.getAttribute('data-preset'), 10)); });
   });
 
-  $('pause').addEventListener('input', function () {
-    dirty = true;
+  $('pause').addEventListener('input', function () { dirty = true; });
+  // 编辑结束（失焦/回车）后若暂停电量合法且与恢复电量冲突，才自动调整恢复电量，
+  // 避免删掉个位时（如 80→8）把恢复电量误重置为 15。
+  $('pause').addEventListener('change', function () {
     var p = parseInt($('pause').value, 10);
     var r = parseInt($('resume').value, 10);
-    if (!isNaN(p) && (isNaN(r) || r >= p)) {
+    if (!isNaN(p) && p >= 30 && p <= 100 && (isNaN(r) || r >= p)) {
       $('resume').value = Math.max(15, p - 2);
     }
   });

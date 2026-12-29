@@ -45,8 +45,16 @@ RENEGO_BATT_DISCHARGE_UA=50000
 RENEGO_COOLDOWN=45
 RENEGO_SETTLE_SECONDS=90
 RENEGO_DELAY=2
-WLIM_LOW=600
-WLIM_HIGH=800
+WLIM_1000=1000
+WLIM_800=800
+WLIM_600=600
+WLIM_450=450
+WLIM_420=420
+WLIM_400=400
+WLIM_300=300
+WLIM_200=200
+WLIM_100=100
+WLIM_50=50
 WLIM_HOLD_SECONDS=15
 MIN_TEMP_STOP=35
 MAX_TEMP_STOP=55
@@ -102,6 +110,15 @@ get_cfg() {
   [ -f "$CONF" ] || return 0
   grep -E "^${key}=" "$CONF" 2>/dev/null | tail -n 1 | cut -d= -f2- \
     | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' 2>/dev/null
+}
+
+# 输出模块版本号（module.prop 的 version 字段），供 WebUI 检测版本变化；缺失返回 1。
+module_version() {
+  local value
+  [ -f "$MODDIR/module.prop" ] || return 1
+  value=$(grep -E '^version=' "$MODDIR/module.prop" 2>/dev/null | tail -n 1 | cut -d= -f2-)
+  [ -n "$value" ] || return 1
+  printf '%s\n' "$value"
 }
 
 # 输出规范化后的暂停上限：off 或 MIN_PAUSE..MAX_PAUSE；无效返回 1。
@@ -812,8 +829,10 @@ input_low_power_discharge() {
 
 # 用 force_charger_suspend 1→0 模拟一次重插，让充电输入重新协商。
 # 原值必须为 0；2 秒后由独立子 shell 恢复 0，避免守护进程退出时长期挂起输入。
-# 恢复后同一子 shell 再短暂切换一次 wls_input_current_limit（仅 600/800）：
-# 停充低功率驻留时改变该限流可触发无线链路重新协商，随后恢复原值。
+# 恢复后同一子 shell 再短暂把 wls_input_current_limit 下调一档
+# （1000→800、800→600、600→450、450/420→300、400→200、
+#   300→50、200→100、100→50；最低档 50 跳过）：
+# 停充低功率驻留时降低该限流可触发无线链路重新协商，约 15 秒后恢复原值。
 renegotiate_input() {
   local fcs wlim_hold
   [ -e "$FCS" ] || return 1
@@ -835,8 +854,14 @@ renegotiate_input() {
     if [ -e "$WLS_LIMIT" ] && [ -r "$WLS_LIMIT" ]; then
       wlim_orig=$(cat "$WLS_LIMIT" 2>/dev/null)
       case "$wlim_orig" in
-        "$WLIM_LOW") wlim_target=$WLIM_HIGH ;;
-        "$WLIM_HIGH") wlim_target=$WLIM_LOW ;;
+        "$WLIM_1000") wlim_target=$WLIM_800 ;;
+        "$WLIM_800") wlim_target=$WLIM_600 ;;
+        "$WLIM_600") wlim_target=$WLIM_450 ;;
+        "$WLIM_450"|"$WLIM_420") wlim_target=$WLIM_300 ;;
+        "$WLIM_400") wlim_target=$WLIM_200 ;;
+        "$WLIM_300") wlim_target=$WLIM_50 ;;
+        "$WLIM_200") wlim_target=$WLIM_100 ;;
+        "$WLIM_100") wlim_target=$WLIM_50 ;;
         *) wlim_target= ;;
       esac
       if [ -n "$wlim_target" ] && echo "$wlim_target" > "$WLS_LIMIT" 2>/dev/null; then
@@ -1036,7 +1061,7 @@ status() {
 # 给 WebUI 使用的稳定 key=value 输出，避免解析中文说明。
 print_state() {
   local cap force_state running decision want updated_at bypass_min_active capwant reason temp_active
-  local cal_due cal_active cal_hold cal_blocked last_full last_age hold_raw
+  local cal_due cal_active cal_hold cal_blocked last_full last_age hold_raw mod_version
   load_config
   cap=$(capacity 2>/dev/null)
   [ -n "$cap" ] || cap=unknown
@@ -1095,8 +1120,11 @@ print_state() {
   fi
 
   updated_at=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+  mod_version=$(module_version 2>/dev/null || true)
+  [ -n "$mod_version" ] || mod_version=unknown
 
   echo "UPDATED_AT=$updated_at"
+  echo "MODULE_VERSION=$mod_version"
   echo "PAUSE_CAPACITY=$PAUSE_CAPACITY"
   echo "RESUME_CAPACITY=$RESUME_CAPACITY"
   echo "BYPASS=$BYPASS"
